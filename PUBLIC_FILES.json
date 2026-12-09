@@ -2,7 +2,7 @@
   "format": 1,
   "candidate_only": true,
   "contains_git_history": false,
-  "license_decision": "PENDING",
+  "license_decision": "Apache-2.0",
   "files": {
     ".env.example": {
       "sha256": "82bf7cfea42aeb4568629ccb98a2be1ae2407cc9230100730ad875946afb9e4a",
@@ -34,9 +34,14 @@
       "bytes": 2616,
       "executable": false
     },
+    "LICENSE": {
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "bytes": 11358,
+      "executable": false
+    },
     "README.md": {
-      "sha256": "7b1eb2ba4528458c20b887828eaf475ced7b288d0e16489612ffbd4908d5e902",
-      "bytes": 3913,
+      "sha256": "38b5f3c52f8f97148c90a86ab6162ade0a675b07f49e386e3697962241fd62e9",
+      "bytes": 3970,
       "executable": false
     },
     "THIRD_PARTY_NOTICES.txt": {
@@ -275,8 +280,8 @@
       "executable": false
     },
     "docs/LICENSING.md": {
-      "sha256": "ea9774b8d591e99cadcea96cebf581ac4ee73982c142b989985fe7884df7412a",
-      "bytes": 4215,
+      "sha256": "2dc1b53abd090214434529d0c12ab73f1c9a35bf4450ad445d9961cceb4f0c60",
+      "bytes": 3598,
       "executable": false
     },
     "docs/LOGGING.md": {
@@ -315,8 +320,8 @@
       "executable": false
     },
     "docs/PROJECT_INDEX.md": {
-      "sha256": "34c9d5cf167b2d515837c28d541db1b8806a0dce9a0ff483a2ba05fe2abaacc8",
-      "bytes": 2226,
+      "sha256": "1eac9b2ec27da61cf385cdffa3b4ee7b3ac346e3d67c13a2bb6b44a6ab7ac211",
+      "bytes": 2220,
       "executable": false
     },
     "docs/PROVISIONING_POLICY.md": {
@@ -325,8 +330,8 @@
       "executable": false
     },
     "docs/PUBLIC_PREPARATION.md": {
-      "sha256": "9fd2ebc3d21a48063f89b40c202740f51662688a754ad17ccd720811f552813c",
-      "bytes": 3869,
+      "sha256": "2f3202513ff0b977c39ab9116299c32da30a3a80505c6429eacd0f3acca6456d",
+      "bytes": 3921,
       "executable": false
     },
     "docs/RECOVERY_ESCROW_POLICY.md": {
@@ -385,8 +390,8 @@
       "executable": false
     },
     "docs/SPECIFICATION_REVIEW_STATUS.md": {
-      "sha256": "5fa32f8aa32672bba3e27e974b52f03f58b536823d2a10e4b6842853ad1a0e02",
-      "bytes": 1119,
+      "sha256": "7c1afe1e250b1f1c65c037b46210de118ce1cdac05e2d85c96bdd99bc9b77fae",
+      "bytes": 1120,
       "executable": false
     },
     "docs/THIRD_PARTY_COMPONENT_REVIEW.md": {

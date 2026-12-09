@@ -1,6 +1,6 @@
 # 公開候選準備範圍
 
-本儲存庫提供 Customer Data Plane 的可審查原始碼候選。AI Box 自有程式的開源 License 仍待權利人決定，正式 Customer Release 依交付驗收另行判定。原始私有資料與歷史由原儲存庫保留；候選內容不包含私有Management實作、內部工作紀錄、現場部署收據、客戶原文或私人環境設定。
+本儲存庫提供 Customer Data Plane 的可審查原始碼候選。AI Box 自有原始碼依 Apache-2.0 授權，正式 Customer Release 依交付驗收另行判定。原始私有資料與歷史由原儲存庫保留；候選內容不包含私有Management實作、內部工作紀錄、現場部署收據、客戶原文或私人環境設定。
 
 ## 分離原則
 
@@ -12,7 +12,7 @@
 
 ## 仍需完成的發布條件
 
-自有原始碼選型與第三方散布限制見 [授權說明](LICENSING.md)。AI Box自有程式的License仍待權利人決定；目前沒有特定開源License授權。第三方元件和素材依各自條款，正式發布須核對實際打包內容、License／NOTICE、商標、來源、dependency lock與可重現Build。
+AI Box 自有原始碼的 Apache-2.0 全文見 [LICENSE](../LICENSE)，授權範圍與第三方散布限制見 [授權說明](LICENSING.md)。[第三方通知](../THIRD_PARTY_NOTICES.txt) 保留所指材料的原授權與著作權資訊。第三方元件和素材依各自條款，正式發布須核對實際打包內容、License／NOTICE、商標、來源、dependency lock與可重現Build。
 
 內容分離、secret pattern掃描、單元測試或Build只證明相應範圍，不能保證所有秘密均不存在，也不能取代乾淨安裝、無Manager運作、隔離Restore、實際Provider／Web／LINE或Customer Acceptance。未實測項目維持未驗證；[Review Gate](SPECIFICATION_REVIEW_STATUS.md)仍為`REVIEW_REQUIRED`。
 

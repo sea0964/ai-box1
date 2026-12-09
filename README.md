@@ -59,6 +59,8 @@ Playwright 與完整 Stack 驗證另需對應瀏覽器與 Runtime。持續整合
 
 ## 授權與發布狀態
 
-AI Box 自有程式的開源 License 仍待權利人決定。自有原始碼建議評估 Apache-2.0；目前的選型理由、第三方條款與成品散布限制見 [授權說明](docs/LICENSING.md)。
+Copyright 2026 AI Box contributors.
+
+AI Box 自有原始碼依 [Apache License 2.0](LICENSE) 授權。授權範圍與第三方條款見 [授權說明](docs/LICENSING.md)，隨附材料的第三方通知見 [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt)。
 
 第三方元件依其自己的授權與商標條件使用。正式發布前仍需完成適用 License / Notices、素材來源、可重現依賴與完整交付驗收，詳見 [公開候選準備範圍](docs/PUBLIC_PREPARATION.md)。

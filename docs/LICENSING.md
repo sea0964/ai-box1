@@ -1,22 +1,16 @@
 # 授權狀態與第三方元件
 
-AI Box 自有原始碼的授權仍由權利人決定，目前未套用開源 License。公開可讀與產品驗收分別管理；目前的產品 Gate 見 [Review Status](SPECIFICATION_REVIEW_STATUS.md)。第三方程式、模型、商標與素材保留各自條款。
+AI Box 自有原始碼依 **Apache-2.0** 授權，完整條款見根目錄 [LICENSE](../LICENSE)。Copyright 2026 AI Box contributors。個別檔案另有第三方授權標示時，依該材料的條款處理；第三方程式、模型、商標與素材保留各自條款。
 
-## 自有原始碼的選擇
+## 自有原始碼授權
 
-目前建議評估 **Apache-2.0**：適合希望外部開發者和企業整合、修改、商用與再散布的原始碼，並有明文專利與商標條款。採用前須確認權利歸屬、既有貢獻的可授權範圍，以及允許第三方商用的意願；再由權利人決定是否加入 `LICENSE` 及相應套件宣告。[Apache 官方條款](https://www.apache.org/licenses/LICENSE-2.0)
+Apache License 2.0 是目前採用的授權，適用於本儲存庫中 AI Box 自有的程式、文件與設定。企業整合、修改、商用及再散布須依其著作權、專利、通知與商標條款辦理。[Apache 官方條款](https://www.apache.org/licenses/LICENSE-2.0)
 
-| 選項 | 適用取向 | 需要接受的條件 |
-| --- | --- | --- |
-| Apache-2.0 | 企業整合與廣泛採用 | 允許商用與再散布，保留適用通知；含條款內的專利授權。 |
-| MIT | 簡短的寬鬆授權 | 允許商用，保留著作權與授權通知；條款較精簡。[MIT 原文](https://choosealicense.com/licenses/mit/) |
-| AGPL-3.0-only | 希望網路服務的修改版回饋原始碼 | 適用修改版的網路互動須依條款提供對應原始碼，仍允許商業使用。[AGPL 原文](https://spdx.org/licenses/AGPL-3.0-only.html) |
-
-上述是選型評估，尚未授予這三種 License 中的任何一種。第三方義務與各項產品交付 Gate 繼續適用。
+自有原始碼的授權與正式產品交付分別管理；目前產品 Gate 見 [Review Status](SPECIFICATION_REVIEW_STATUS.md)。本授權不取代下列第三方條件或各項產品驗收。
 
 ## 隨原始碼保留的第三方通知
 
-Alembic 1.19.1 的 migration scaffold 使用上游 MIT 模板內容。適用檔案、上游版本及完整著作權／permission／免責原文已列於 [THIRD_PARTY_NOTICES.txt](../THIRD_PARTY_NOTICES.txt)；此通知只涵蓋所指第三方材料，自有原始碼授權仍待權利人決定。
+Alembic 1.19.1 的 migration scaffold 使用上游 MIT 模板內容。適用檔案、上游版本及完整著作權／permission／免責原文已列於 [THIRD_PARTY_NOTICES.txt](../THIRD_PARTY_NOTICES.txt)；此通知涵蓋所指第三方材料，原有 MIT 條款與著作權資訊完整保留。
 
 ## 此原始碼樹的散布範圍
 
