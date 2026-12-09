@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import threading
@@ -16,6 +17,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 import pytest
+import yaml
 from app.secret_store import EnvironmentMasterKeyProvider
 ROOT = Path(__file__).resolve().parents[1]
 COMPOSE = ROOT / 'deploy' / 'cloud-private' / 'compose.preprod.yaml'
@@ -459,11 +461,19 @@ def test_public_demo_runbook_distinguishes_declared_and_streamed_body_limits() -
     assert '超限請求須在Gateway前回413' not in runbook
 
 def test_same_sha_validation_unconditionally_runs_caddy_black_box() -> None:
-    workflow = read(VALIDATION_WORKFLOW)
-    backend_job = workflow.split('  backend-and-database:\n', 1)[1].split('\n  web-build:\n', 1)[0]
-    assert 'RUN_CADDY_INTEGRATION: "1"' in backend_job
-    assert 'pytest -q ../tests' in backend_job
-    assert 'continue-on-error' not in backend_job
+    backend_job = yaml.safe_load(read(VALIDATION_WORKFLOW))['jobs']['backend-and-database']
+    assert backend_job['env']['RUN_CADDY_INTEGRATION'] == '1'
+    step, = [item for item in backend_job['steps']
+             if item.get('name') == 'Run backend and PostgreSQL invariant tests']
+    assert step['working-directory'] == 'gateway'
+    assert step.get('env', {}).get('RUN_CADDY_INTEGRATION', '1') == '1'
+    argv = shlex.split(step['run'])
+    assert argv[0] == 'pytest' and argv[-1] == '../tests'
+    assert all(argument in {'-q', '-ra', '--rootdir=..'} or argument.startswith('--junitxml=')
+               for argument in argv[1:-1])
+    for job_part in (backend_job, step):
+        assert 'if' not in job_part
+        assert 'continue-on-error' not in job_part
 
 def test_preprod_script_has_bounded_line_public_up_and_probe_only() -> None:
     script = read(SCRIPT)

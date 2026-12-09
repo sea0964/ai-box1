@@ -5,13 +5,17 @@ import importlib.util
 import io
 import os
 import sys
+import time
 import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
+import jwt
 import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
+from fastapi import HTTPException
 from sqlalchemy import create_engine, delete, func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -22,10 +26,16 @@ if os.getenv("RUN_DATABASE_INTEGRATION") != "1":
         allow_module_level=True,
     )
 
+from app import auth
+from app.background_jobs import DocumentCleanupJobPayload
+from app.context_services import IdentityContextService
+from app.manual_upload_cleanup_service import DocumentCleanupReauthenticationRequired
 from app.models import (
     CitationEvidenceMapping,
     Document,
     DocumentVersion,
+    Event,
+    IdentityLink,
     KnowledgeAclEntry,
     KnowledgeBase,
     KnowledgeRuntimeBinding,
@@ -3081,21 +3091,117 @@ def test_historical_cleanup_accepts_exact_natural_post_cleanup_transition(
         assert document.lifecycle_status == "DELETED"
 
 
-HISTORICAL_CLEANUP_REAUTH_GAP = pytest.mark.xfail(
-    reason=(
-        "Historical fixture maintenance calls ManualUploadCleanupService without the "
-        "fresh reauthentication intent required for user-initiated deletion."
-    ),
-    raises=Exception,
-    strict=False,
-)
+def _cleanup_events(
+    session: Session, tenant_id: UUID, document_id: UUID, event_type: str,
+) -> list[Event]:
+    return list(session.scalars(select(Event).where(
+        Event.tenant_id == tenant_id,
+        Event.resource_type == "document",
+        Event.resource_id == str(document_id),
+        Event.event_type == event_type,
+    )))
 
 
-@HISTORICAL_CLEANUP_REAUTH_GAP
+@pytest.fixture
+def authorize_initial_fixture_deletion(monkeypatch: pytest.MonkeyPatch):
+    """Use local signed login proof to place one fixture in authorized DELETING."""
+    issuer = "https://fixture-cleanup.example.invalid/realms/aibox"
+    settings = SimpleNamespace(
+        keycloak_issuer=issuer,
+        keycloak_audience="fixture-cleanup-web",
+        keycloak_jwks_url=f"{issuer}/protocol/openid-connect/certs",
+    )
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    jwk = jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key(), as_dict=True)
+    jwk.update(kid="fixture-cleanup", use="sig")
+    jwks = jwt.PyJWKClient(settings.keycloak_jwks_url)
+    # Replace JWKS transport only. Key selection and JWT verification stay real.
+    monkeypatch.setattr(jwks, "fetch_data", lambda: {"keys": [jwk]})
+    monkeypatch.setattr(auth, "get_jwks_client", lambda url: jwks)
+    monkeypatch.setattr(auth, "get_settings", lambda: settings)
+
+    def authorize(runner, *, tenant_id: UUID, document_id: UUID) -> UUID:
+        subject = str(uuid4())
+
+        def bearer(signing_key, signed_at: int) -> str:
+            claims = {
+                "iss": issuer,
+                "aud": settings.keycloak_audience,
+                "sub": subject,
+                "auth_time": signed_at,
+                "iat": signed_at,
+                "exp": signed_at + 60,
+            }
+            token = jwt.encode(
+                claims, signing_key, algorithm="RS256", headers={"kid": jwk["kid"]},
+            )
+            return f"Bearer {token}"
+
+        dispatcher = runner._CapturedDocumentCleanupDispatcher(tenant_id, document_id)
+        with Session(ENGINE) as session:
+            document = session.get(Document, document_id)
+            assert document is not None
+            creator = session.get(TenantMembership, document.created_by_membership_id)
+            assert creator is not None
+            session.add(IdentityLink(
+                user_id=creator.user_id, provider="KEYCLOAK", issuer=issuer,
+                provider_subject=subject,
+            ))
+            session.commit()
+            target = dict(
+                knowledge_base_id=document.knowledge_base_id, document_id=document_id,
+                dispatcher=dispatcher,
+            )
+            deployment_mode = "CUSTOMER_OWNED_CLOUD_PRIVATE"
+            identity = auth.authenticate_external_identity(bearer(key, int(time.time())))
+            context = IdentityContextService.resolve(session, identity, deployment_mode)
+            assert context.tenant.tenant_id == tenant_id
+            assert context.user.user_id == creator.user_id
+            assert context.membership.membership_id == creator.membership_id
+            with pytest.raises(DocumentCleanupReauthenticationRequired) as challenge:
+                runner.ManualUploadCleanupService.request(session, context=context, **target)
+            assert dispatcher.payload is None
+            intent_id = challenge.value.intent_id
+            intent = session.get(Event, intent_id)
+            assert intent is not None
+            intent_time = intent.occurred_at.timestamp()
+
+            # auth_time must follow the event and iat cannot be in the verifier's future.
+            time.sleep(max(0, int(intent_time) + 1 - time.time()))
+            signed_at = int(time.time())
+            wrong_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+            with pytest.raises(HTTPException) as invalid_signature:
+                auth.authenticate_external_identity(bearer(wrong_key, signed_at))
+            assert invalid_signature.value.status_code == 401
+
+            identity = auth.authenticate_external_identity(bearer(key, signed_at))
+            assert intent_time < identity.auth_time == identity.issued_at == signed_at
+            context = IdentityContextService.resolve(session, identity, deployment_mode)
+            result = runner.ManualUploadCleanupService.request(
+                session, context=context, reauth_intent_id=str(intent_id), **target,
+            )
+            assert (result.status, result.trace_id) == ("DELETING", str(intent_id))
+            assert dispatcher.payload == DocumentCleanupJobPayload(
+                tenant_id=tenant_id, document_id=document_id,
+            )
+
+        with Session(ENGINE) as session:
+            document = session.get(Document, document_id)
+            assert document is not None and document.lifecycle_status == "DELETING"
+            assert document.active_document_version_id is None
+            (event,) = _cleanup_events(session, tenant_id, document_id, "document.cleanup_requested")
+            assert event.payload["reauth_intent_id"] == event.trace_id == str(intent_id)
+        return intent_id
+
+    return authorize
+
+
 def test_historical_cleanup_uses_only_survivor_workspace_credential(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    authorize_initial_fixture_deletion,
 ) -> None:
+    """Resume authorized DELETING using the survivor workspace credential."""
     runner = _load_runner()
     started = datetime(2026, 9, 7, 3, 0, tzinfo=timezone.utc)
     file_store = LocalOriginalFileStore(tmp_path / "originals")
@@ -3140,6 +3246,11 @@ def test_historical_cleanup_uses_only_survivor_workspace_credential(
         assert historical_document is not None
         assert historical_mapping is not None
         historical_document_id = historical_document.document_id
+        upload = session.scalar(select(UploadedFile).where(
+            UploadedFile.document_id == historical_document_id,
+        ))
+        assert upload is not None
+        storage_key = upload.storage_key
         historical_runtime_document_id = historical_mapping.runtime_document_id
         original_binding_credentials = {
             binding.binding_id: binding.credential_ref for binding in bindings
@@ -3183,6 +3294,10 @@ def test_historical_cleanup_uses_only_survivor_workspace_credential(
 
     monkeypatch.setattr(runner.UrllibJsonTransport, "request", fake_request)
     secret_store = SurvivorOnlySecretStore()
+    intent_id = authorize_initial_fixture_deletion(
+        runner, tenant_id=tenant_id, document_id=historical_document_id,
+    )
+    # Capture the target fingerprint after the committed transition to DELETING.
     with Session(ENGINE) as session:
         validation = runner._validate_fixture_survivor(
             session,
@@ -3211,13 +3326,11 @@ def test_historical_cleanup_uses_only_survivor_workspace_credential(
     assert {secret_id for _tenant_id, secret_id in secret_reads} == {
         survivor_binding.credential_ref
     }
-    assert (
-        "DELETE",
-        f"/v1/datasets/{bindings[0].runtime_dataset_id}/documents/"
-        f"{historical_runtime_document_id}",
-        None,
-        None,
-    ) in remote_calls
+    assert [call for call in remote_calls if call[0] == "DELETE"] == [
+        ("DELETE", f"/v1/datasets/{bindings[0].runtime_dataset_id}/documents/"
+         f"{historical_runtime_document_id}", None, None),
+    ]
+    assert not (file_store.root / storage_key).exists()
     with Session(ENGINE) as session:
         document = session.get(Document, historical_document_id)
         mapping = session.get(
@@ -3226,8 +3339,121 @@ def test_historical_cleanup_uses_only_survivor_workspace_credential(
         )
         assert document is not None and document.lifecycle_status == "DELETED"
         assert mapping is not None and mapping.status == "RETIRED"
+        (request,) = _cleanup_events(
+            session, tenant_id, historical_document_id, "document.cleanup_requested",
+        )
+        (success,) = _cleanup_events(
+            session, tenant_id, historical_document_id, "document.cleanup_succeeded",
+        )
+        assert request.payload["reauth_intent_id"] == str(intent_id)
+        assert request.trace_id == success.trace_id == str(intent_id)
         for binding_id, credential_ref in original_binding_credentials.items():
             assert session.get(KnowledgeRuntimeBinding, binding_id).credential_ref == credential_ref
+
+
+def test_historical_active_cleanup_without_proof_preserves_fixture(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    runner = _load_runner()
+    started = datetime(2026, 9, 7, 3, 15, tzinfo=timezone.utc)
+    file_store = LocalOriginalFileStore(tmp_path / "originals")
+    original_bytes = runner._docx_fixture(runner._MARKER)
+    with Session(ENGINE) as session:
+        tenant = Tenant(name="Target", status="ACTIVE")
+        session.add(tenant)
+        session.flush()
+        historical = _seed_historical_product_smoke_root(
+            session, runner=runner, tenant=tenant, created_at=started,
+            file_store=file_store, original=original_bytes,
+        )
+        _seed_legacy_root(
+            session, tenant=tenant, suffix=1788701966761505650,
+            created_at=started + timedelta(seconds=1),
+        )
+        session.commit()
+        tenant_id = tenant.tenant_id
+        validation = _metadata_validation(session, runner, tenant_id=tenant_id, file_store=file_store)
+        (target,) = runner._historical_fixture_cleanup_targets(
+            session, tenant_id=tenant_id, validation=validation, file_store=file_store,
+        )
+        assert target.knowledge_base_id == historical.knowledge_base_id
+        document = session.get(Document, target.document_id)
+        assert document is not None and document.lifecycle_status == "ACTIVE"
+        active_version_id = document.active_document_version_id
+        assert active_version_id is not None
+        binding = runner._active_dify_binding_and_credential(
+            session, tenant_id=tenant_id, knowledge_base_id=target.knowledge_base_id,
+        )
+        assert binding is not None
+        binding_id, credential_ref = binding.binding_id, binding.credential_ref
+        dataset_id, generation_id = binding.runtime_dataset_id, binding.runtime_generation_id
+
+    def probe_dataset(self, method, path, json_body=None, *, query=None):
+        assert (method, path) == ("GET", f"/v1/datasets/{dataset_id}")
+        return {
+            "id": dataset_id,
+            "name": runner.DifyRuntimeBootstrapAdapter.dataset_name(target.knowledge_base_id, generation_id),
+            "provider": "vendor", "permission": "only_me", "indexing_technique": "economy",
+        }
+
+    def read_survivor_credential(db, requested_tenant_id, secret_id):
+        assert (requested_tenant_id, secret_id) == (tenant_id, validation.credential_ref)
+        return "survivor-workspace-token"
+
+    def unexpected_cleanup(*args, **kwargs):
+        pytest.fail("A cleanup request missing reauthentication must not dispatch or process a job")
+
+    monkeypatch.setattr(runner.UrllibJsonTransport, "request", probe_dataset)
+    monkeypatch.setattr(
+        runner._CapturedDocumentCleanupDispatcher, "enqueue_document_cleanup", unexpected_cleanup,
+    )
+    monkeypatch.setattr(
+        runner.PgQueuerBackgroundJobDispatcher, "enqueue_document_cleanup", unexpected_cleanup,
+    )
+    monkeypatch.setattr(runner, "BoundDocumentCleanupJobProcessor", unexpected_cleanup)
+    with pytest.raises(DocumentCleanupReauthenticationRequired) as challenge:
+        runner._request_historical_fixture_cleanup(
+            lambda: Session(ENGINE), tenant_id=tenant_id, target=target, file_store=file_store,
+            workspace_validation=validation, secret_store=SimpleNamespace(read=read_survivor_credential),
+            dify_base_url="http://api:5001",
+        )
+
+    with Session(ENGINE) as session:
+        document = session.get(Document, target.document_id)
+        assert document is not None and document.lifecycle_status == "ACTIVE"
+        assert document.active_document_version_id == active_version_id
+        (upload,) = session.scalars(select(UploadedFile).where(
+            UploadedFile.document_id == target.document_id,
+        ))
+        (mapping,) = session.scalars(select(KnowledgeRuntimeMapping).where(
+            KnowledgeRuntimeMapping.document_id == target.document_id,
+        ))
+        assert upload.deleted_at is None and mapping.status == "READY"
+        with file_store.open(upload.storage_key) as original:
+            assert original.read() == original_bytes
+        assert session.get(KnowledgeBase, target.knowledge_base_id).status == "ACTIVE"
+        binding = session.get(KnowledgeRuntimeBinding, binding_id)
+        assert (binding.status, binding.credential_ref, binding.runtime_dataset_id) == (
+            "ACTIVE", credential_ref, dataset_id,
+        )
+        assert session.scalar(select(secret_records.c.status).where(
+            secret_records.c.tenant_id == tenant_id, secret_records.c.secret_id == credential_ref,
+        )) == "ACTIVE"
+        assert not _cleanup_events(session, tenant_id, target.document_id, "document.cleanup_requested")
+        (denial,) = _cleanup_events(session, tenant_id, target.document_id, "document.cleanup_denied")
+        assert denial.event_id == challenge.value.intent_id
+        assert denial.trace_id == str(challenge.value.intent_id)
+        assert (denial.actor_type, denial.actor_id, denial.source) == (
+            "USER", target.uploader_user_id, "gateway.manual_upload_cleanup",
+        )
+        assert denial.payload == {
+            "operation": "document_cleanup",
+            "result": "DENIED",
+            "safe_reason_code": "REAUTHENTICATION_REQUIRED",
+            "membership_id": str(target.uploader_membership_id),
+            "knowledge_base_id": str(target.knowledge_base_id),
+            "document_id": str(target.document_id),
+        }
 
 
 def test_historical_cleanup_target_dataset_failure_precedes_cleanup_request(
@@ -3347,13 +3573,14 @@ def test_historical_cleanup_target_dataset_failure_precedes_cleanup_request(
         ) == 0
 
 
-@HISTORICAL_CLEANUP_REAUTH_GAP
 @pytest.mark.parametrize("failure_mode", ("binding_drift", "runtime_delete"))
 def test_historical_sync_cleanup_failure_stops_before_root_retirement(
     failure_mode: str,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    authorize_initial_fixture_deletion,
 ) -> None:
+    """A worker failure while resuming authorized DELETING leaves the root active."""
     runner = _load_runner()
     started = datetime(2026, 9, 7, 4, 0, tzinfo=timezone.utc)
     file_store = LocalOriginalFileStore(tmp_path / "originals")
@@ -3408,6 +3635,13 @@ def test_historical_sync_cleanup_failure_stops_before_root_retirement(
             if binding.knowledge_base_id == survivor.knowledge_base_id
         )
         original_historical_credential = historical_binding.credential_ref
+        mapping = session.scalar(select(KnowledgeRuntimeMapping).where(
+            KnowledgeRuntimeMapping.document_id == historical_document_id,
+        ))
+        assert mapping is not None
+        target_runtime_document_path = (
+            f"/v1/datasets/{historical_binding.runtime_dataset_id}/documents/{mapping.runtime_document_id}"
+        )
         binding_by_dataset = {
             binding.runtime_dataset_id: binding for binding in bindings
         }
@@ -3447,6 +3681,9 @@ def test_historical_sync_cleanup_failure_stops_before_root_retirement(
 
     monkeypatch.setattr(runner.UrllibJsonTransport, "request", fake_request)
     secret_store = SurvivorOnlySecretStore()
+    intent_id = authorize_initial_fixture_deletion(
+        runner, tenant_id=tenant_id, document_id=historical_document_id,
+    )
     with Session(ENGINE) as session:
         validation = runner._validate_fixture_survivor(
             session,
@@ -3509,7 +3746,7 @@ def test_historical_sync_cleanup_failure_stops_before_root_retirement(
         survivor_binding.credential_ref
     }
     assert (remote_deletes == []) if failure_mode == "binding_drift" else (
-        len(remote_deletes) == 1
+        remote_deletes == [target_runtime_document_path]
     )
     with file_store.open(storage_key) as original:
         assert original.read(1)
@@ -3524,12 +3761,14 @@ def test_historical_sync_cleanup_failure_stops_before_root_retirement(
         assert root is not None and root.status == "ACTIVE"
         assert binding is not None and binding.status == "ACTIVE"
         assert binding.credential_ref == original_historical_credential
-        assert session.scalar(
-            select(func.count()).select_from(runner.Event).where(
-                runner.Event.tenant_id == tenant_id,
-                runner.Event.event_type == "document.cleanup_failed",
-            )
-        ) == 1
+        (request,) = _cleanup_events(
+            session, tenant_id, historical_document_id, "document.cleanup_requested",
+        )
+        (failure,) = _cleanup_events(
+            session, tenant_id, historical_document_id, "document.cleanup_failed",
+        )
+        assert request.payload["reauth_intent_id"] == str(intent_id)
+        assert request.trace_id == failure.trace_id == str(intent_id)
         assert session.execute(
             select(secret_records.c.status).where(
                 secret_records.c.secret_id == original_historical_credential

@@ -20,8 +20,8 @@
       "executable": false
     },
     ".github/workflows/validation.yml": {
-      "sha256": "d8e857f0034305bb33076cce6d41d7523264b98d5a065d17d25d21f7028caa54",
-      "bytes": 15855,
+      "sha256": "6f9af6f25ac65155eb47ebea6eb464e044057ef12812abfa66ed9e2af82d738f",
+      "bytes": 19466,
       "executable": false
     },
     ".gitignore": {
@@ -320,8 +320,8 @@
       "executable": false
     },
     "docs/PROJECT_INDEX.md": {
-      "sha256": "1eac9b2ec27da61cf385cdffa3b4ee7b3ac346e3d67c13a2bb6b44a6ab7ac211",
-      "bytes": 2220,
+      "sha256": "6dbc9091b7b9f452f0831f55ae48efbbd4e13ec0a95a796e3d99aa659048a700",
+      "bytes": 2290,
       "executable": false
     },
     "docs/PROVISIONING_POLICY.md": {
@@ -330,8 +330,8 @@
       "executable": false
     },
     "docs/PUBLIC_PREPARATION.md": {
-      "sha256": "2f3202513ff0b977c39ab9116299c32da30a3a80505c6429eacd0f3acca6456d",
-      "bytes": 3921,
+      "sha256": "d3f080b8d7b49f5252f3f2fb219e4e93b08666719be95c7e3ff2e70c85673467",
+      "bytes": 4070,
       "executable": false
     },
     "docs/RECOVERY_ESCROW_POLICY.md": {
@@ -412,6 +412,11 @@
     "docs/UPDATE_POLICY.md": {
       "sha256": "ae427168e108be36c98238e0b09cd3fb4aeec76087a6012727b38c88fb8b9ff5",
       "bytes": 8968,
+      "executable": false
+    },
+    "docs/VALIDATION.md": {
+      "sha256": "d40773c1df36177704a1649c2000d8c6ac5c7116ae2d051ff2a31704b8557c3a",
+      "bytes": 5053,
       "executable": false
     },
     "docs/VPS_DEPLOYMENT_RUNBOOK.md": {
@@ -1234,6 +1239,11 @@
       "bytes": 4868,
       "executable": false
     },
+    "scripts/run-specialized-validation.py": {
+      "sha256": "a2d4074acf610ea273d4ccd56ef464b0b7c9a1734de34af1f7bf3c7ce949e9cb",
+      "bytes": 24254,
+      "executable": false
+    },
     "scripts/validate-dify-knowledge-runtime-rebuild.py": {
       "sha256": "9c7dcae4f03ea13d539309747ac2176c0f8b30afaf720d710fcbc3099b8aa5d3",
       "bytes": 33140,
@@ -1315,8 +1325,8 @@
       "executable": false
     },
     "tests/test_answer_contract_database.py": {
-      "sha256": "ca0f862ee6a7b002a02864467007970a372e8c0721f51be8df99ad368c6bd053",
-      "bytes": 40785,
+      "sha256": "48a31ae0abdcd5a80efeb2876dc68207b57153fbf8bd165397c6eb4bdae364ba",
+      "bytes": 45745,
       "executable": false
     },
     "tests/test_answer_runtime_binding.py": {
@@ -1370,8 +1380,8 @@
       "executable": false
     },
     "tests/test_cloud_private_preprod_contract.py": {
-      "sha256": "26148fec877ae0b9cffb5086617e5af54cad3034134b6373e3e0a87c03ba7509",
-      "bytes": 133412,
+      "sha256": "0ddc4d5b507bf529e503cfac1e8a058272fa6aa23f1b97bbca2f1fbabaee3b42",
+      "bytes": 133913,
       "executable": false
     },
     "tests/test_cloud_private_restore_test_setup.py": {
@@ -2060,8 +2070,8 @@
       "executable": false
     },
     "tests/test_product_manual_upload_fixture_cleanup_database.py": {
-      "sha256": "b8fa71afa06db9bc043d6bdafcf671d287269c8c215f7de60c68d685965489e4",
-      "bytes": 168804,
+      "sha256": "ed57146efdf8c46b56aa14fa1fb9a80620c08889ccdd778d4c4267aad3e27633",
+      "bytes": 181267,
       "executable": false
     },
     "tests/test_product_nas_scoped_fixtures.py": {
@@ -2232,6 +2242,11 @@
     "tests/test_spec_contract.py": {
       "sha256": "6379f1f2d9677db2b93f9f08eb7144e782ff561ad5d7fe912ff0368d58a06163",
       "bytes": 16707,
+      "executable": false
+    },
+    "tests/test_specialized_validation_harness.py": {
+      "sha256": "8c335f6261b4ce3be37a1bda62d25398a035a9b6487c262d0ca93b392c89cafb",
+      "bytes": 6275,
       "executable": false
     },
     "tests/test_sprint0_service_contract.py": {

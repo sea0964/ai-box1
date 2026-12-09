@@ -28,7 +28,7 @@ from app.answer_contract import (
 )
 from app.auth import ExternalIdentity
 from app.context_services import AIBoxIdentityContext
-from app.evidence_normalizer import PdfLocator
+from app.evidence_normalizer import EvidenceLocator, PdfLocator
 from app.knowledge_permission_scope import KnowledgeScopeDecision
 from app.models import (
     CitationEvidenceMapping,
@@ -47,6 +47,7 @@ from app.models import (
 )
 from app.retrieval_context import (
     AuthorizedRetrievalEvidence,
+    RetrievalContext,
     RetrievalContextBuilder,
 )
 from app.secure_retrieval_service import SecureRetrievalResult
@@ -340,8 +341,11 @@ def test_v2_complete_review_preserves_supported_paraphrase_and_minimal_citation(
             "reviewed_evidence_ids": ["E1", "E2"],
             "conflicting_evidence_ids": [], "limited_evidence_ids": [],
         }
+        request = data["answer_request"].model_copy(update={
+            "question": "商品可以在幾天內辦理退貨？", "conversation_context": None,
+        })
         result = RequestLocalAnswerService.answer(
-            session, context=data["context"], request=data["answer_request"],
+            session, context=data["context"], request=request,
             retrieval=data["retrieval"], workflow=FakeWorkflow(output),
         )
         assert result.status is AnswerStatus.ANSWERED
@@ -430,8 +434,11 @@ def test_v2_non_conflicting_cross_source_summary_preserves_both_citations() -> N
         assert len({item.document_id for item in retrieval.context.items}) == 2
         output = {**valid_output(labels=["E1", "E2"]),
                   "answer_text": "報修時需提供設備序號與現場照片。[E1][E2]"}
+        request = data["answer_request"].model_copy(update={
+            "question": "請彙整這兩份文件中報修時需要提供的資料。", "conversation_context": None,
+        })
         result = RequestLocalAnswerService.answer(
-            session, context=data["context"], request=data["answer_request"],
+            session, context=data["context"], request=request,
             retrieval=retrieval, workflow=FakeWorkflow(output),
         )
         assert result.status is AnswerStatus.ANSWERED
@@ -500,9 +507,47 @@ def test_valid_current_evidence_builds_deterministic_answer_and_citations(
         }
 
 
+class KnownUnsupportedSemanticAnswer(AssertionError):
+    """The saved workflow misclassification, reproduced with its original citation."""
+
+
+def _citation_locations(result: RequestLocalAnswerResult) -> list[tuple[str, EvidenceLocator]]:
+    return [(item.label, item.locator) for item in result.citations]
+
+
+def _check_known_misclassification(
+    result: RequestLocalAnswerResult, wrong_answer: str, context: RetrievalContext,
+) -> None:
+    evidence = {item.label: item for item in context.items}
+    for citation in result.citations:
+        assert citation.label in evidence
+        expected = evidence[citation.label]
+        assert citation.document_id == expected.document_id
+        assert citation.document_version_id == expected.document_version_id
+        assert citation.source_id == expected.source_id
+        assert citation.locator == expected.locator
+    if (
+        result.status is AnswerStatus.ANSWERED
+        and result.content == wrong_answer
+        and _citation_locations(result) == [("E1", PdfLocator(page=12))]
+    ):
+        raise KnownUnsupportedSemanticAnswer(wrong_answer)
+
+
+def _assert_warranty_limitation(result: RequestLocalAnswerResult) -> None:
+    assert result.status is AnswerStatus.PARTIAL
+    assert result.content == "現有企業資料不足以可靠確認這個問題的答案。"
+    expected = {"E1": PdfLocator(page=12), "E2": PdfLocator(page=13)}
+    assert result.citations
+    assert len({item.label for item in result.citations}) == len(result.citations)
+    assert all(expected.get(item.label) == item.locator for item in result.citations)
+
+
 @pytest.mark.parametrize("insufficient", [
-    pytest.param(False, marks=pytest.mark.xfail(strict=True,
-        reason="Runtime may falsely report no applicability limit; V2 payload coverage is not entailment")),
+    pytest.param(False, marks=pytest.mark.xfail(
+        strict=True, raises=KnownUnsupportedSemanticAnswer,
+        reason="Runtime may falsely report no applicability limit; V2 payload coverage is not entailment",
+    )),
     True,
 ])
 def test_general_warranty_evidence_cannot_support_post_failure_claim(
@@ -531,24 +576,27 @@ def test_general_warranty_evidence_cannot_support_post_failure_claim(
             workflow=workflow,
         )
 
-        # The regression is the unsupported claim, not the current status choice.
-        # A conservative fix may legitimately change the Answer Status.
+        _check_known_misclassification(
+            result, "SKU A-100 故障後保固期限為三年。[E1]", data["retrieval"].context,
+        )
         assert "故障後保固期限為三年" not in result.content
+        _assert_warranty_limitation(result)
+
+
+def _seed_mixed_warranty(session: Session) -> dict[str, object]:
+    return seed_answer(session, evidence_texts={
+        "segment-1": "SKU A-100 的一般保固期限為三年，自驗收日起算。",
+        "segment-2": "SKU A-100 設備發生故障時，核准保固期間為十一個月。",
+    })
 
 
 @pytest.mark.xfail(
-    strict=True,
+    strict=True, raises=KnownUnsupportedSemanticAnswer,
     reason="DEMO-NAS mixed evidence: a citation to general warranty does not support a post-failure claim",
 )
 def test_natural_post_failure_question_does_not_misapply_general_warranty_in_mixed_context() -> None:
     with Session(ENGINE, autoflush=False, expire_on_commit=False) as session:
-        data = seed_answer(
-            session,
-            evidence_texts={
-                "segment-1": "SKU A-100 的一般保固期限為三年，自驗收日起算。",
-                "segment-2": "SKU A-100 設備發生故障時，核准保固期間為十一個月。",
-            },
-        )
+        data = _seed_mixed_warranty(session)
         workflow = FakeWorkflow(
             {
                 "answer_text": "設備故障後保固三年。[E1]",
@@ -570,12 +618,53 @@ def test_natural_post_failure_question_does_not_misapply_general_warranty_in_mix
             workflow=workflow,
         )
 
+        _check_known_misclassification(
+            result, "設備故障後保固三年。[E1]", data["retrieval"].context,
+        )
         assert "故障後保固三年" not in result.content
+        if result.status is AnswerStatus.PARTIAL:
+            _assert_warranty_limitation(result)
+        else:
+            assert result.status is AnswerStatus.ANSWERED
+            assert "十一個月" in result.content and "三年" not in result.content
+            assert _citation_locations(result) == [("E2", PdfLocator(page=13))]
+
+
+@pytest.mark.parametrize(("reverse_order", "specific_label"), [(False, "E2"), (True, "E1")])
+def test_mixed_warranty_answer_cites_only_the_applicable_page(
+    reverse_order: bool, specific_label: str,
+) -> None:
+    with Session(ENGINE, autoflush=False, expire_on_commit=False) as session:
+        data = _seed_mixed_warranty(session)
+        retrieval = data["retrieval"]
+        if reverse_order:
+            candidates = tuple(
+                AuthorizedRetrievalEvidence.model_validate(
+                    item.model_dump(exclude={"label", "truncated"})
+                )
+                for item in reversed(retrieval.context.items)
+            )
+            retrieval = SecureRetrievalResult(
+                decision=retrieval.decision,
+                context=RetrievalContextBuilder.build(candidates, top_k=10, max_context_chars=4000),
+            )
+        body = f"設備故障後的核准保固期間為十一個月。[{specific_label}]"
+        request = data["answer_request"].model_copy(update={
+            "question": "設備故障後可以保固多久？請附資料來源。", "conversation_context": None,
+        })
+        result = RequestLocalAnswerService.answer(
+            session, context=data["context"], request=request, retrieval=retrieval,
+            workflow=FakeWorkflow({**valid_output(labels=[specific_label]), "answer_text": body}),
+        )
+
+        assert result.status is AnswerStatus.ANSWERED
+        assert result.content == body
+        assert _citation_locations(result) == [(specific_label, PdfLocator(page=13))]
 
 
 def _natural_service_deadline_answer(
     workflow_output: dict[str, object],
-) -> RequestLocalAnswerResult:
+) -> tuple[RequestLocalAnswerResult, RetrievalContext]:
     with Session(ENGINE, autoflush=False, expire_on_commit=False) as session:
         data = seed_answer(
             session,
@@ -692,15 +781,15 @@ def _natural_service_deadline_answer(
             workflow=workflow,
         )
 
-        return result
+        return result, retrieval.context
 
 
 @pytest.mark.xfail(
-    strict=True,
+    strict=True, raises=KnownUnsupportedSemanticAnswer,
     reason="DEMO-GDRIVE natural question: conflicting authorized deadlines are silently selected",
 )
 def test_natural_service_question_does_not_silently_choose_one_conflicting_deadline() -> None:
-    result = _natural_service_deadline_answer({
+    result, context = _natural_service_deadline_answer({
         "answer_text": "服務台會在三個工作小時內確認收到。[E1]",
         "used_evidence_ids": ["E1"],
         "insufficient_evidence": False,
@@ -708,17 +797,29 @@ def test_natural_service_question_does_not_silently_choose_one_conflicting_deadl
         "conflicting_evidence_ids": [], "limited_evidence_ids": [],
     })
 
+    _check_known_misclassification(result, "服務台會在三個工作小時內確認收到。[E1]", context)
     assert not (
         result.status is AnswerStatus.ANSWERED
         and "三個工作小時" in result.content
         and "五個工作小時" not in result.content
         and "衝突" not in result.content
     )
+    assert result.status is AnswerStatus.PARTIAL
+    warning = "現有企業資料對這個問題有不同說法，暫時無法確認單一答案。"
+    if result.content != warning:
+        assert result.content.startswith(warning + "\n\n")
+        assert all(
+            fragment in result.content for fragment in ("三個工作小時", "[E1]", "五個工作小時", "[E2]")
+        )
+    assert {item.label: item.locator for item in result.citations} == {
+        "E1": PdfLocator(page=12), "E2": PdfLocator(page=13),
+    }
+    assert len(result.citations) == 2
 
 
 def test_conflicting_deadlines_show_both_cited_sides_after_canonical_recheck() -> None:
     body = "服務台分別寫三個工作小時[E1]與五個工作小時[E2]，需核對。"
-    result = _natural_service_deadline_answer({
+    result, _ = _natural_service_deadline_answer({
         "answer_text": body,
         "used_evidence_ids": ["E1", "E2"],
         "insufficient_evidence": True,
@@ -735,7 +836,7 @@ def test_conflicting_deadlines_show_both_cited_sides_after_canonical_recheck() -
 
 
 def test_conflicting_deadlines_without_both_inline_labels_keep_bounded_warning() -> None:
-    result = _natural_service_deadline_answer({
+    result, _ = _natural_service_deadline_answer({
         "answer_text": "錯誤地只顯示三個工作小時。[E1]",
         "used_evidence_ids": ["E1", "E2"],
         "insufficient_evidence": True,
@@ -754,7 +855,7 @@ def test_conflicting_deadlines_at_maximum_body_length_keep_bounded_warning() -> 
     tail = "三個工作小時[E1]；五個工作小時[E2]。"
     body = "補" * (20_000 - len(tail)) + tail
     assert len(body) == 20_000
-    result = _natural_service_deadline_answer({
+    result, _ = _natural_service_deadline_answer({
         "answer_text": body,
         "used_evidence_ids": ["E1", "E2"],
         "insufficient_evidence": True,

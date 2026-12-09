@@ -88,8 +88,29 @@ jobs:
           bash scripts/pgqueuer-schema.sh install
           bash scripts/pgqueuer-schema.sh verify
       - name: Run backend and PostgreSQL invariant tests
+        id: backend-tests
         working-directory: gateway
-        run: pytest -q ../tests
+        run: pytest -q -ra --rootdir=.. --junitxml="${RUNNER_TEMP}/backend.raw-junit" ../tests
+      - name: Prepare backend test identities and outcomes
+        if: ${{ always() && steps.backend-tests.outcome != 'skipped' }}
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          import runpy
+          publish = runpy.run_path('scripts/run-specialized-validation.py')['publish_junit']
+          output = Path(os.environ['RUNNER_TEMP'])
+          publish(output / 'backend.raw-junit', output / 'backend-junit.xml')
+          PY
+      - name: Preserve backend test outcomes
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: backend-test-outcomes-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/backend-junit.xml
+          if-no-files-found: warn
+          retention-days: 7
+          include-hidden-files: false
       - name: Smoke final gateway container as non-root
         run: |
           docker build -t aibox-gateway:test gateway
@@ -118,6 +139,69 @@ jobs:
             sleep 1
           done
           test "$(docker inspect -f '{{.Config.User}}' "${container_id}")" = "aibox"
+
+  specialized-backend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16.10-bookworm@sha256:38471f330eb885e04de130b768d6db4e10469e2311879c7e5c699f6d2d8a1c74
+        env:
+          POSTGRES_DB: aibox_validation
+          POSTGRES_USER: aibox_validation
+          POSTGRES_PASSWORD: synthetic-validation-only
+        ports:
+          - 127.0.0.1:5432:5432
+          - 127.0.0.1:32815:5432
+          - 127.0.0.1:32817:5432
+          - 127.0.0.1:32818:5432
+        options: >-
+          --label org.aibox.validation=specialized-postgres
+          --tmpfs /var/lib/postgresql/data
+          --health-cmd "pg_isready -U aibox_validation -d aibox_validation"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DEPLOYMENT_ENVIRONMENT: TEST
+      RUN_DATABASE_INTEGRATION: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact candidate checkout
+        env:
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "${CANDIDATE_SHA}"
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install backend
+        run: python -m pip install --constraint gateway/constraints.txt -e './gateway[dev]'
+      - name: Prepare pinned Restic fixture image
+        run: |
+          restic_image="$(sed -n 's/^RESTIC_IMAGE=//p' deploy/runtime.env)"
+          [[ "${restic_image}" =~ ^ghcr\.io/restic/restic:[^@[:space:]]+@sha256:[0-9a-f]{64}$ ]]
+          docker pull --platform linux/amd64 "${restic_image}"
+      - name: Run specialized PostgreSQL and Docker tests
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          python scripts/run-specialized-validation.py --postgres-container "${POSTGRES_CONTAINER}" \
+            "${RUNNER_TEMP}/specialized-backend"
+      - name: Preserve specialized test outcomes
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: specialized-test-outcomes-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/specialized-backend/*.xml
+            ${{ runner.temp }}/specialized-backend/*.json
+          if-no-files-found: warn
+          retention-days: 7
+          include-hidden-files: false
 
   web-build:
     runs-on: ubuntu-24.04
