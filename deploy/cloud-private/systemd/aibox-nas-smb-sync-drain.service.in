@@ -1,0 +1,33 @@
+[Unit]
+Description=AI Box bounded NAS / SMB sync queue drain
+After=network-online.target docker.service
+Wants=network-online.target
+ConditionPathIsDirectory=@EXACT_CANDIDATE_ROOT@
+ConditionPathIsDirectory=@NAS_HOST_RUNTIME_ROOT@
+ConditionPathExists=@NAS_HOST_EXECUTOR_ENV@
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+EnvironmentFile=@NAS_HOST_EXECUTOR_ENV@
+Environment=PYTHONPATH=@EXACT_CANDIDATE_ROOT@/gateway
+Environment=HF_HUB_OFFLINE=1
+Environment=TRANSFORMERS_OFFLINE=1
+WorkingDirectory=@EXACT_CANDIDATE_ROOT@
+ExecStartPre=@NAS_HOST_VENV@/bin/python -m app.nas_smb_host_executor mountpoint-prepare
+ExecStart=/usr/bin/unshare --mount --propagation private -- @NAS_HOST_VENV@/bin/python -m pgqueuer run app.nas_smb_host_executor:worker_factory --mode drain --batch-size 1 --max-concurrent-tasks 2 --dequeue-timeout 1
+ExecStopPost=@NAS_HOST_VENV@/bin/python -m app.nas_smb_host_executor mountpoint-cleanup
+TimeoutStartSec=15min
+KillMode=control-group
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

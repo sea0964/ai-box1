@@ -1,0 +1,97 @@
+{
+  "policy_id": "TW_GOV_ELIGIBLE",
+  "policy_version": "TW_MOEA_IDA_2026_V1",
+  "authority_evidence_ref": "MOEA_IDA_AI_TOOL_LIBRARY_2026.v1.json",
+  "compliance_profiles": [
+    "STANDARD",
+    "TW_GOV_ELIGIBLE"
+  ],
+  "validation_results": [
+    "NOT_APPLICABLE",
+    "VALID",
+    "INVALID",
+    "INSUFFICIENT_EVIDENCE"
+  ],
+  "disallowed_model_origin_jurisdictions": [
+    "CN"
+  ],
+  "disallowed_provider_origin_jurisdictions": [
+    "CN"
+  ],
+  "disallowed_processing_jurisdictions": [
+    "CN",
+    "HK",
+    "MO"
+  ],
+  "disallowed_storage_jurisdictions": [
+    "CN",
+    "HK",
+    "MO"
+  ],
+  "disallowed_dr_jurisdictions": [
+    "CN",
+    "HK",
+    "MO"
+  ],
+  "ownership_assessment_values": [
+    "ELIGIBLE",
+    "INELIGIBLE",
+    "UNKNOWN"
+  ],
+  "provider_ownership_evidence_required": true,
+  "collaborator_ownership_evidence_required": true,
+  "third_party_security_assessment_max_age_calendar_months": 12,
+  "third_party_security_assessment_date_must_not_exceed_validation_date": true,
+  "security_assessment_expired_valid_until_rejected": true,
+  "security_assessment_valid_until_cannot_extend_freshness": true,
+  "system_log_audit_evidence_required": true,
+  "cloud_sla_evidence_required": true,
+  "rpo_evidence_required": true,
+  "customer_full_export_required": true,
+  "usage_evidence_required": true,
+  "restore_test_evidence_required": true,
+  "unauthorized_model_training_or_secondary_use_forbidden": true,
+  "data_use_terms_evidence_required": true,
+  "rule_evidence": {
+    "provider_and_collaborator_ownership": {
+      "authority_ref": "MOEA_IDA_AI_TOOL_LIBRARY_2026.v1.json",
+      "source_page": 4,
+      "source_heading": "五、AI 工具遞件規範（二）"
+    },
+    "model_origin": {
+      "authority_ref": "MOEA_IDA_AI_TOOL_LIBRARY_2026.v1.json",
+      "source_page": 4,
+      "source_heading": "五、AI 工具遞件規範（三）"
+    },
+    "processing_storage_and_dr_region": {
+      "authority_ref": "MOEA_IDA_AI_TOOL_LIBRARY_2026.v1.json",
+      "source_page": 4,
+      "source_heading": "五、AI 工具遞件規範（二）"
+    },
+    "third_party_security_assessment": {
+      "authority_ref": "MOEA_IDA_AI_TOOL_LIBRARY_2026.v1.json",
+      "source_page": 5,
+      "source_heading": "六、申請方式及應備資料（二）5"
+    },
+    "system_log_audit": {
+      "authority_ref": "MOEA_IDA_AI_TOOL_LIBRARY_2026.v1.json",
+      "source_page": 6,
+      "source_heading": "七、申請注意事項（二）1"
+    },
+    "cloud_sla_and_rpo": {
+      "authority_ref": "MOEA_IDA_AI_TOOL_LIBRARY_2026.v1.json",
+      "source_page": 6,
+      "source_heading": "七、申請注意事項（六）"
+    },
+    "customer_full_export_and_usage_records": {
+      "authority_ref": "MOEA_IDA_AI_TOOL_LIBRARY_2026.v1.json",
+      "source_page": 12,
+      "source_heading": "AI 工具客戶資料取用與提供切結書"
+    },
+    "data_use_restriction": {
+      "authority_ref": "MOEA_IDA_AI_TOOL_LIBRARY_2026.v1.json",
+      "source_page": 11,
+      "source_heading": "附表 2：AI 工具上架申請同意書與切結書（十）"
+    }
+  }
+}

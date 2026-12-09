@@ -1,0 +1,188 @@
+name: full-stack-smoke
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: full-stack-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  development-stack:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact candidate checkout
+        env:
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "${CANDIDATE_SHA}"
+      - name: Reclaim unused preinstalled runner disk
+        run: bash scripts/prepare-full-stack-runner.sh
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: "22"
+      - name: Install bounded Caddy-backed browser dependencies before stack startup
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+      - name: Prepare isolated development credentials
+        run: |
+          python3 - <<'PY'
+          import base64
+          from pathlib import Path
+
+          master_key = base64.urlsafe_b64encode(bytes(range(32))).decode().rstrip('=')
+          Path('.env').write_text(
+              '\n'.join([
+                  'POSTGRES_DB=aibox',
+                  'POSTGRES_USER=aibox',
+                  'POSTGRES_PASSWORD=full-stack-postgres-password',
+                  'BOOTSTRAP_TOKEN=' + 'b' * 48,
+                  f'SECRETSTORE_MASTER_KEY={master_key}',
+                  'SECRETSTORE_KEY_VERSION=v1',
+                  'SECRETSTORE_PREVIOUS_KEYS_JSON={}',
+                  'KC_BOOTSTRAP_ADMIN_USERNAME=aibox-admin',
+                  'KC_BOOTSTRAP_ADMIN_PASSWORD=full-stack-keycloak-password',
+                  'DIFY_SMOKE_ADMIN_PASSWORD=' + 'DifySmokePassword9_' * 3,
+                  'DEPLOYMENT_MODE=CUSTOMER_OWNED_CLOUD_PRIVATE',
+                  'DEPLOYMENT_ENVIRONMENT=TEST',
+                  'AI_BOX_PUBLIC_ORIGIN=http://localhost:8080',
+                  'AI_BOX_KEYCLOAK_PUBLIC_ORIGIN=http://localhost:8081',
+                  'AI_BOX_LINE_HANDOFF_ENABLED=false',
+                  'AI_BOX_LINE_HANDOFF_KEY_POLICY_JSON={"v1":null}',
+                  'AI_BOX_LINE_HANDOFF_RECOVERY_NOT_BEFORE=0',
+                  'AI_BOX_LINE_HANDOFF_CONFIG_GENERATION=1',
+                  'AI_BOX_TEST_WEB_COOKIE_PROBE=true',
+                  'AI_BOX_TEST_EDGE_BODY_PROBE=true',
+              ]) + '\n',
+              encoding='utf-8',
+          )
+          PY
+      - name: Start complete development stack through supported entrypoint
+        run: |
+          trap 'bash "${GITHUB_WORKSPACE}/scripts/dev-stack.sh" down || true' EXIT
+          bash scripts/dev-stack.sh up
+
+          # One shared 15-minute readiness budget keeps the stack startup
+          # bounded inside the 40-minute browser-and-edge job timeout.
+          for attempt in $(seq 1 180); do
+            curl --fail --silent --show-error http://127.0.0.1:8080/api/v1/version >/tmp/aibox-version.json 2>/dev/null || true
+            curl --fail --silent --show-error http://127.0.0.1:8080/api/v1/health >/tmp/aibox-health.json 2>/dev/null || true
+            curl --silent --show-error http://127.0.0.1:8080/api/v1/runtime/health >/tmp/aibox-runtime-health.json 2>/dev/null || true
+            if python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          try:
+              version = json.loads(Path('/tmp/aibox-version.json').read_text())
+              health = json.loads(Path('/tmp/aibox-health.json').read_text())
+              runtime = json.loads(Path('/tmp/aibox-runtime-health.json').read_text())
+          except (FileNotFoundError, json.JSONDecodeError):
+              raise SystemExit(1)
+
+          ready = (
+              version.get('deployment_mode') == 'CUSTOMER_OWNED_CLOUD_PRIVATE'
+              and health.get('status') == 'HEALTHY'
+              and all(health.get('checks', {}).values())
+              and runtime.get('status') == 'DEGRADED'
+              and runtime.get('checks', {}).get('dify') is True
+              and runtime.get('checks', {}).get('model_compliance') is False
+          )
+          raise SystemExit(0 if ready else 1)
+          PY
+            then
+              break
+            fi
+            if [ "${attempt}" -eq 180 ]; then
+              cat /tmp/aibox-version.json 2>/dev/null || true
+              cat /tmp/aibox-health.json 2>/dev/null || true
+              cat /tmp/aibox-runtime-health.json 2>/dev/null || true
+              bash scripts/dev-stack.sh status || true
+              bash scripts/dev-stack.sh logs || true
+              exit 1
+            fi
+            sleep 5
+          done
+
+          curl --fail --silent --show-error http://127.0.0.1:8080/ >/dev/null
+          curl --fail --silent --show-error http://127.0.0.1:8081/ >/dev/null
+          curl --fail --silent --show-error http://127.0.0.1:8082/ >/dev/null
+
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          version = json.loads(Path('/tmp/aibox-version.json').read_text())
+          health = json.loads(Path('/tmp/aibox-health.json').read_text())
+          runtime = json.loads(Path('/tmp/aibox-runtime-health.json').read_text())
+
+          assert version['deployment_mode'] == 'CUSTOMER_OWNED_CLOUD_PRIVATE'
+          assert health['status'] == 'HEALTHY'
+          assert all(health['checks'].values())
+          # A fresh private deployment is deliberately fail-closed until tenant
+          # bootstrap creates its STANDARD compliance context. Dify itself must
+          # already be healthy before the executable product smoke starts.
+          assert runtime['status'] == 'DEGRADED'
+          assert runtime['checks']['dify'] is True
+          assert runtime['checks']['model_compliance'] is False
+          PY
+
+          if ! bash scripts/dev-stack.sh runtime-compatibility; then
+            bash scripts/dev-stack.sh logs || true
+            exit 1
+          fi
+
+          if ! bash scripts/dev-stack.sh product-manual-upload-smoke; then
+            bash scripts/dev-stack.sh logs || true
+            exit 1
+          fi
+
+          curl --fail --silent --show-error --dump-header /tmp/aibox-line-page.headers \
+            --output /tmp/aibox-line-page.html \
+            -H 'Cookie: aibox-line-handoff-test-v1-A1234567890_B123456789=opaque-canary' \
+            'http://127.0.0.1:8080/line/account-link/result?status=restart'
+          grep -Fqi 'Cache-Control: no-store' /tmp/aibox-line-page.headers
+          # same-origin since f63d373 (preserve LINE redirect origin); never leaks cross-origin.
+          grep -Fqi 'Referrer-Policy: same-origin' /tmp/aibox-line-page.headers
+          grep -Fqi 'Cross-Origin-Opener-Policy: same-origin' /tmp/aibox-line-page.headers
+          grep -Fqi 'Content-Security-Policy: default-src' /tmp/aibox-line-page.headers
+          grep -Fqi 'X-AIBox-Test-Web-Cookie-Present: false' /tmp/aibox-line-page.headers
+          ! grep -Fq '@react-refresh' /tmp/aibox-line-page.html
+
+          status_without_cookie="$(curl --silent --show-error --output /tmp/aibox-line-capability.json --write-out '%{http_code}' \
+            http://127.0.0.1:8080/api/v1/capabilities/line-account-link)"
+          test "${status_without_cookie}" = 200
+          grep -Fq '"status":"DISABLED_READY"' /tmp/aibox-line-capability.json
+          status_with_cookie="$(curl --silent --show-error --output /tmp/aibox-line-capability-cookie.json --write-out '%{http_code}' \
+            -H 'Cookie: aibox-line-handoff-test-v1-A1234567890_B123456789=opaque-canary' \
+            http://127.0.0.1:8080/api/v1/capabilities/line-account-link)"
+          test "${status_with_cookie}" = 400
+
+          python3 scripts/verify-line-account-link-edge.py
+
+          pushd web >/dev/null
+          AI_BOX_CADDY_BASE_URL=http://localhost:8080 \
+            npx playwright test e2e/line-account-link.spec.ts --grep '@caddy'
+          popd >/dev/null
+
+          bash scripts/dev-stack.sh logs >/tmp/aibox-stack-logs-after-callback.txt 2>&1
+          ! grep -Fq 'aibox-callback-log-canary-7d6f5e' /tmp/aibox-stack-logs-after-callback.txt
+
+          if ! bash scripts/dev-stack.sh worker-liveness; then
+            bash scripts/dev-stack.sh logs || true
+            exit 1
+          fi
+
+          bash scripts/dev-stack.sh status

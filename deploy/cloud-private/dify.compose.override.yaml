@@ -1,0 +1,22 @@
+services:
+  embedding:
+    image: ${AI_BOX_OLLAMA_IMAGE:?AI_BOX_OLLAMA_IMAGE is required}
+    profiles: [aibox-embedding]
+    restart: unless-stopped
+    volumes:
+      - aibox_embedding_models:/root/.ollama
+    # No host port: the pinned Dify plugin and Product API use this project's network.
+
+  plugin_daemon:
+    # Dify 1.17 uses EXPOSE_PLUGIN_DEBUGGING_PORT both for this published port
+    # and as API's internal PLUGIN_REMOTE_INSTALL_PORT. Keep the upstream value
+    # numeric and override only the host publication boundary here.
+    ports: !override
+      - name: aibox-plugin-debugging
+        target: 5003
+        published: "${DIFY_PLUGIN_DEBUGGING_PORT:-5003}"
+        host_ip: 127.0.0.1
+        protocol: tcp
+
+volumes:
+  aibox_embedding_models:

@@ -1,0 +1,15 @@
+[Unit]
+Description=AI Box authoritative automatic backup
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+WorkingDirectory=@SOURCE_ROOT@
+ExecStart=/usr/bin/python3 @SOURCE_ROOT@/scripts/cloud_private_backup_schedule.py run --config @CONFIG_PATH@
+KillMode=process
+TimeoutStartSec=infinity
+TimeoutStopSec=infinity

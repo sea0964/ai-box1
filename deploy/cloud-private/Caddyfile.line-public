@@ -1,0 +1,513 @@
+{
+    admin off
+    servers {
+        timeouts {
+            read_header 5s
+        }
+        max_header_size 16KiB
+    }
+}
+
+aibox.example.com {
+    encode zstd gzip
+
+    @security_event_view {
+        method GET
+        path /api/v1/admin/security/events
+    }
+    handle @security_event_view {
+        reverse_proxy aibox-api:8000
+    }
+
+    @line_webhook {
+        method POST
+        path_regexp line_webhook ^/api/v1/integrations/line/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/webhook$
+        not header_regexp Content-Length ^(?:26214[5-9]|2621[5-9][0-9]|262[2-9][0-9]{2}|26[3-9][0-9]{3}|2[7-9][0-9]{4}|[3-9][0-9]{5}|[1-9][0-9]{6,})$
+    }
+    @line_webhook_oversize {
+        method POST
+        path_regexp line_webhook_oversize ^/api/v1/integrations/line/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/webhook$
+        header_regexp Content-Length ^(?:26214[5-9]|2621[5-9][0-9]|262[2-9][0-9]{2}|26[3-9][0-9]{3}|2[7-9][0-9]{4}|[3-9][0-9]{5}|[1-9][0-9]{6,})$
+    }
+    handle @line_webhook_oversize {
+        respond 413
+    }
+    handle @line_webhook {
+        request_body {
+            max_size 256KiB
+        }
+        reverse_proxy aibox-api:8000
+    }
+
+    @line_capability {
+        method GET
+        path /api/v1/capabilities/line-account-link
+    }
+    handle @line_capability {
+        reverse_proxy aibox-api:8000
+    }
+
+    @line_identity_link {
+        method GET DELETE
+        path /api/v1/identity/line-link
+    }
+    handle @line_identity_link {
+        reverse_proxy aibox-api:8000
+    }
+
+    @line_handoff {
+        method GET POST DELETE
+        path /api/v1/integrations/line/account-links/handoff
+        not {
+            method POST
+            header_regexp Content-Length ^(?:409[7-9]|4[1-9][0-9]{2}|[5-9][0-9]{3}|[1-9][0-9]{4,})$
+        }
+    }
+    @line_confirm {
+        method POST
+        path /api/v1/integrations/line/account-links/confirm
+        not header_regexp Content-Length ^(?:409[7-9]|4[1-9][0-9]{2}|[5-9][0-9]{3}|[1-9][0-9]{4,})$
+    }
+    @line_redirect {
+        method POST
+        path /api/v1/integrations/line/account-links/redirect
+        not header_regexp Content-Length ^(?:409[7-9]|4[1-9][0-9]{2}|[5-9][0-9]{3}|[1-9][0-9]{4,})$
+    }
+    @line_account_link_oversize {
+        method POST
+        path /api/v1/integrations/line/account-links/handoff /api/v1/integrations/line/account-links/confirm /api/v1/integrations/line/account-links/redirect
+        header_regexp Content-Length ^(?:409[7-9]|4[1-9][0-9]{2}|[5-9][0-9]{3}|[1-9][0-9]{4,})$
+    }
+    handle @line_account_link_oversize {
+        respond 413
+    }
+    handle @line_handoff {
+        request_body {
+            max_size 4096
+        }
+        reverse_proxy aibox-api:8000
+    }
+    handle @line_confirm {
+        request_body {
+            max_size 4096
+        }
+        reverse_proxy aibox-api:8000
+    }
+    handle @line_redirect {
+        request_body {
+            max_size 4096
+        }
+        reverse_proxy aibox-api:8000
+    }
+
+    @reminder_list {
+        method GET
+        path /api/v1/reminders
+    }
+    handle @reminder_list {
+        reverse_proxy aibox-api:8000
+    }
+
+    @reminder_create {
+        method POST
+        path /api/v1/reminders
+    }
+    handle @reminder_create {
+        reverse_proxy aibox-api:8000
+    }
+
+    @reminder_runs {
+        method GET
+        path_regexp reminder_runs ^/api/v1/reminders/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/runs$
+    }
+    handle @reminder_runs {
+        reverse_proxy aibox-api:8000
+    }
+
+    @reminder_run_now {
+        method POST
+        path_regexp reminder_run_now ^/api/v1/reminders/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/run-now$
+    }
+    handle @reminder_run_now {
+        reverse_proxy aibox-api:8000
+    }
+
+    @reminder_enabled {
+        method POST
+        path_regexp reminder_enabled ^/api/v1/reminders/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/enabled$
+    }
+    handle @reminder_enabled {
+        reverse_proxy aibox-api:8000
+    }
+
+    @demo_identity {
+        method GET
+        path /api/v1/me /api/v1/tenant /api/v1/knowledge-bases/current
+    }
+    handle @demo_identity {
+        reverse_proxy aibox-api:8000
+    }
+    @demo_document_create {
+        method POST
+        path_regexp demo_document_create ^/api/v1/knowledge-bases/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/documents/uploads$
+        not header_regexp Content-Length ^(?:5347737[7-9]|534773[8-9][0-9]|53477[4-9][0-9]{2}|5347[8-9][0-9]{3}|534[8-9][0-9]{4}|53[5-9][0-9]{5}|5[4-9][0-9]{6}|[6-9][0-9]{7}|[1-9][0-9]{8,})$
+    }
+    @demo_document_create_oversize {
+        method POST
+        path_regexp demo_document_create_oversize ^/api/v1/knowledge-bases/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/documents/uploads$
+        header_regexp Content-Length ^(?:5347737[7-9]|534773[8-9][0-9]|53477[4-9][0-9]{2}|5347[8-9][0-9]{3}|534[8-9][0-9]{4}|53[5-9][0-9]{5}|5[4-9][0-9]{6}|[6-9][0-9]{7}|[1-9][0-9]{8,})$
+    }
+    handle @demo_document_create_oversize {
+        respond 413
+    }
+    handle @demo_document_create {
+        request_body {
+            max_size 51MiB
+        }
+        reverse_proxy aibox-api:8000
+    }
+    @demo_document_version_create {
+        method POST
+        path_regexp demo_document_version_create ^/api/v1/knowledge-bases/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/documents/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/versions/uploads$
+        not header_regexp Content-Length ^(?:5347737[7-9]|534773[8-9][0-9]|53477[4-9][0-9]{2}|5347[8-9][0-9]{3}|534[8-9][0-9]{4}|53[5-9][0-9]{5}|5[4-9][0-9]{6}|[6-9][0-9]{7}|[1-9][0-9]{8,})$
+    }
+    @demo_document_version_create_oversize {
+        method POST
+        path_regexp demo_document_version_create_oversize ^/api/v1/knowledge-bases/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/documents/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/versions/uploads$
+        header_regexp Content-Length ^(?:5347737[7-9]|534773[8-9][0-9]|53477[4-9][0-9]{2}|5347[8-9][0-9]{3}|534[8-9][0-9]{4}|53[5-9][0-9]{5}|5[4-9][0-9]{6}|[6-9][0-9]{7}|[1-9][0-9]{8,})$
+    }
+    handle @demo_document_version_create_oversize {
+        respond 413
+    }
+    handle @demo_document_version_create {
+        request_body {
+            max_size 51MiB
+        }
+        reverse_proxy aibox-api:8000
+    }
+    @demo_document_version_read {
+        method GET
+        path_regexp demo_document_version_read ^/api/v1/knowledge-bases/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/documents/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/versions/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+    }
+    handle @demo_document_version_read {
+        reverse_proxy aibox-api:8000
+    }
+    @demo_document_delete {
+        method DELETE
+        path_regexp demo_document_delete ^/api/v1/knowledge-bases/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/documents/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+    }
+    handle @demo_document_delete {
+        reverse_proxy aibox-api:8000
+    }
+    @demo_query {
+        method POST
+        path /api/v1/chat/query
+        not header_regexp Content-Length ^(?:6553[7-9]|655[4-9][0-9]|65[6-9][0-9]{2}|6[6-9][0-9]{3}|[7-9][0-9]{4}|[1-9][0-9]{5,})$
+    }
+    @demo_query_oversize {
+        method POST
+        path /api/v1/chat/query
+        header_regexp Content-Length ^(?:6553[7-9]|655[4-9][0-9]|65[6-9][0-9]{2}|6[6-9][0-9]{3}|[7-9][0-9]{4}|[1-9][0-9]{5,})$
+    }
+    handle @demo_query_oversize {
+        respond 413
+    }
+    handle @demo_query {
+        request_body {
+            max_size 64KiB
+        }
+        reverse_proxy aibox-api:8000
+    }
+    @demo_messages {
+        method GET
+        path_regexp demo_messages ^/api/v1/conversations/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/messages$
+    }
+    handle @demo_messages {
+        reverse_proxy aibox-api:8000
+    }
+
+    @google_drive_status {
+        method GET
+        path /api/v1/knowledge-sources/google-drive/status
+    }
+    handle @google_drive_status {
+        reverse_proxy aibox-api:8000
+    }
+    @google_drive_sync {
+        method POST
+        path /api/v1/knowledge-sources/google-drive/sync
+        not header_regexp Content-Length ^(?:102[5-9]|10[3-9][0-9]|1[1-9][0-9]{2}|[2-9][0-9]{3}|[1-9][0-9]{4,})$
+    }
+    @google_drive_sync_oversize {
+        method POST
+        path /api/v1/knowledge-sources/google-drive/sync
+        header_regexp Content-Length ^(?:102[5-9]|10[3-9][0-9]|1[1-9][0-9]{2}|[2-9][0-9]{3}|[1-9][0-9]{4,})$
+    }
+    handle @google_drive_sync_oversize {
+        respond 413
+    }
+    handle @google_drive_sync {
+        request_body {
+            max_size 1KiB
+        }
+        reverse_proxy aibox-api:8000
+    }
+
+    @google_drive_oauth_callback {
+        method GET
+        path /api/v1/integrations/google-drive/oauth/callback
+    }
+    handle @google_drive_oauth_callback {
+        reverse_proxy aibox-api:8000
+    }
+    @google_drive_oauth_mutation {
+        method POST
+        path /api/v1/knowledge-sources/google-drive/oauth/start /api/v1/knowledge-sources/google-drive/oauth/finalize
+        not header_regexp Content-Length ^(?:102[5-9]|10[3-9][0-9]|1[1-9][0-9]{2}|[2-9][0-9]{3}|[1-9][0-9]{4,})$
+    }
+    @google_drive_oauth_mutation_oversize {
+        method POST
+        path /api/v1/knowledge-sources/google-drive/oauth/start /api/v1/knowledge-sources/google-drive/oauth/finalize
+        header_regexp Content-Length ^(?:102[5-9]|10[3-9][0-9]|1[1-9][0-9]{2}|[2-9][0-9]{3}|[1-9][0-9]{4,})$
+    }
+    handle @google_drive_oauth_mutation_oversize {
+        respond 413
+    }
+    handle @google_drive_oauth_mutation {
+        request_body {
+            max_size 1KiB
+        }
+        reverse_proxy aibox-api:8000
+    }
+
+    @nas_smb_admin_config {
+        method GET POST
+        path /api/v1/admin/knowledge-sources/nas-smb
+        not header_regexp Content-Length ^(?:819[3-9]|8[2-9][0-9]{2}|9[0-9]{3}|[1-9][0-9]{4,})$
+    }
+    @nas_smb_admin_config_oversize {
+        method POST
+        path /api/v1/admin/knowledge-sources/nas-smb
+        header_regexp Content-Length ^(?:819[3-9]|8[2-9][0-9]{2}|9[0-9]{3}|[1-9][0-9]{4,})$
+    }
+    handle @nas_smb_admin_config_oversize {
+        respond 413
+    }
+    handle @nas_smb_admin_config {
+        request_body {
+            max_size 8KiB
+        }
+        reverse_proxy aibox-api:8000
+    }
+    @nas_smb_admin_sync {
+        method POST
+        path /api/v1/admin/knowledge-sources/nas-smb/sync
+        not header_regexp Content-Length ^(?:102[5-9]|10[3-9][0-9]|1[1-9][0-9]{2}|[2-9][0-9]{3}|[1-9][0-9]{4,})$
+    }
+    @nas_smb_admin_sync_oversize {
+        method POST
+        path /api/v1/admin/knowledge-sources/nas-smb/sync
+        header_regexp Content-Length ^(?:102[5-9]|10[3-9][0-9]|1[1-9][0-9]{2}|[2-9][0-9]{3}|[1-9][0-9]{4,})$
+    }
+    handle @nas_smb_admin_sync_oversize {
+        respond 413
+    }
+    handle @nas_smb_admin_sync {
+        request_body {
+            max_size 1KiB
+        }
+        reverse_proxy aibox-api:8000
+    }
+
+    @nasAclRead {
+        method GET
+        path /api/v1/admin/knowledge-sources/nas-smb/acl-policy
+    }
+    handle @nasAclRead {
+        request_body {
+            max_size 1KiB
+        }
+        reverse_proxy aibox-api:8000
+    }
+    @nasAclDraft {
+        method PUT
+        path /api/v1/admin/knowledge-sources/nas-smb/acl-policy
+    }
+    handle @nasAclDraft {
+        request_body {
+            max_size 32KB
+        }
+        reverse_proxy aibox-api:8000
+    }
+    @nasAclActivate {
+        method POST
+        path /api/v1/admin/knowledge-sources/nas-smb/acl-policy/activate
+    }
+    handle @nasAclActivate {
+        request_body {
+            max_size 1KiB
+        }
+        reverse_proxy aibox-api:8000
+    }
+    @nasAclRevoke {
+        method POST
+        path /api/v1/admin/knowledge-sources/nas-smb/acl-policy/revoke
+    }
+    handle @nasAclRevoke {
+        request_body {
+            max_size 1KiB
+        }
+        reverse_proxy aibox-api:8000
+    }
+
+    @customer_artifact_download {
+        method POST
+        path /api/v1/admin/exports/customer-data /api/v1/admin/reports/usage-evidence
+        # Exclude declared-oversize requests so the 413 handler wins regardless of
+        # how Caddy orders sibling handle blocks.
+        not header_regexp Content-Length ^(?:102[5-9]|10[3-9][0-9]|1[1-9][0-9]{2}|[2-9][0-9]{3}|[1-9][0-9]{4,})$
+    }
+    @customer_artifact_download_oversize {
+        method POST
+        path /api/v1/admin/exports/customer-data /api/v1/admin/reports/usage-evidence
+        header_regexp Content-Length ^(?:102[5-9]|10[3-9][0-9]|1[1-9][0-9]{2}|[2-9][0-9]{3}|[1-9][0-9]{4,})$
+    }
+    handle @customer_artifact_download_oversize {
+        respond 413
+    }
+    handle @customer_artifact_download {
+        request_body {
+            max_size 1KiB
+        }
+        reverse_proxy aibox-api:8000
+    }
+
+    @line_browser {
+        method GET HEAD
+        path / /line/account-link /line/account-link/result /google-drive/oauth/result /auth/callback
+    }
+    header @line_browser {
+        defer
+        Cache-Control "no-store"
+        Pragma "no-cache"
+        X-Frame-Options "DENY"
+        X-Content-Type-Options "nosniff"
+        Cross-Origin-Opener-Policy "same-origin"
+        Content-Security-Policy "default-src 'none'; script-src 'self'; connect-src 'self' https://aibox.example.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' https://access.line.me"
+    }
+    @line_browser_root {
+        method GET HEAD
+        path /
+    }
+    header @line_browser_root Referrer-Policy "no-referrer"
+    @line_account_link_document {
+        method GET HEAD
+        path /line/account-link /line/account-link/result /auth/callback
+    }
+    header @line_account_link_document Referrer-Policy "same-origin"
+    handle @line_browser {
+        reverse_proxy line-public-web:8080 {
+            header_up -Cookie
+        }
+    }
+
+    @line_assets {
+        method GET HEAD
+        path /assets/*
+    }
+    handle @line_assets {
+        reverse_proxy line-public-web:8080 {
+            header_up -Cookie
+        }
+    }
+
+    @oidc_discovery {
+        method GET
+        path /realms/aibox/.well-known/openid-configuration
+    }
+    @oidc_auth_public {
+        method GET
+        path /realms/aibox/protocol/openid-connect/auth
+        query client_id=ai-box-web redirect_uri=https://aibox.example.com/auth/callback response_type=code code_challenge_method=S256
+        expression `{query.client_id} == "ai-box-web" && {query.redirect_uri} == "https://aibox.example.com/auth/callback" && {query.response_type} == "code" && {query.code_challenge_method} == "S256"`
+    }
+    @oidc_auth_localhost_8080 {
+        method GET
+        path /realms/aibox/protocol/openid-connect/auth
+        query client_id=ai-box-web redirect_uri=http://localhost:8080/auth/callback response_type=code code_challenge_method=S256
+        expression `{query.client_id} == "ai-box-web" && {query.redirect_uri} == "http://localhost:8080/auth/callback" && {query.response_type} == "code" && {query.code_challenge_method} == "S256"`
+    }
+    @oidc_auth_loopback_8080 {
+        method GET
+        path /realms/aibox/protocol/openid-connect/auth
+        query client_id=ai-box-web redirect_uri=http://127.0.0.1:8080/auth/callback response_type=code code_challenge_method=S256
+        expression `{query.client_id} == "ai-box-web" && {query.redirect_uri} == "http://127.0.0.1:8080/auth/callback" && {query.response_type} == "code" && {query.code_challenge_method} == "S256"`
+    }
+    @oidc_token {
+        method POST
+        path /realms/aibox/protocol/openid-connect/token
+    }
+    @oidc_userinfo_preflight {
+        method OPTIONS
+        path /realms/aibox/protocol/openid-connect/userinfo
+        header_regexp Origin ^http://(?:localhost|127\.0\.0\.1):8080$
+        header Access-Control-Request-Method GET
+    }
+    @oidc_userinfo_preflight_rejected {
+        method OPTIONS
+        path /realms/aibox/protocol/openid-connect/userinfo
+    }
+    @oidc_userinfo {
+        method GET POST
+        path /realms/aibox/protocol/openid-connect/userinfo
+    }
+    @oidc_certs {
+        method GET
+        path /realms/aibox/protocol/openid-connect/certs
+    }
+    @oidc_login_actions {
+        method GET POST
+        path /realms/aibox/login-actions/*
+    }
+    @oidc_resources {
+        method GET HEAD
+        path /resources/*
+    }
+    handle @oidc_discovery {
+        reverse_proxy keycloak:8080
+    }
+    handle @oidc_auth_public {
+        reverse_proxy keycloak:8080
+    }
+    handle @oidc_auth_localhost_8080 {
+        reverse_proxy keycloak:8080
+    }
+    handle @oidc_auth_loopback_8080 {
+        reverse_proxy keycloak:8080
+    }
+    handle @oidc_token {
+        reverse_proxy keycloak:8080
+    }
+    handle @oidc_userinfo_preflight {
+        reverse_proxy keycloak:8080
+    }
+    handle @oidc_userinfo_preflight_rejected {
+        respond 403
+    }
+    handle @oidc_userinfo {
+        reverse_proxy keycloak:8080
+    }
+    handle @oidc_certs {
+        reverse_proxy keycloak:8080
+    }
+    handle @oidc_login_actions {
+        reverse_proxy keycloak:8080
+    }
+    handle @oidc_resources {
+        reverse_proxy keycloak:8080
+    }
+
+    handle {
+        respond 404
+    }
+}

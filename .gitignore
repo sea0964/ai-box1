@@ -1,0 +1,47 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Node
+node_modules/
+dist/
+
+# Playwright
+playwright-report/
+test-results/
+
+# IDE
+.DS_Store
+.vscode/
+.idea/
+
+# Local third-party runtime checkout
+.runtime/
+
+# Local data
+data/
+backups/
+*.log
+
+# Local packaging/install metadata
+*.egg-info/
+# Private management and operator material are outside this public tree.
+/operations/
+/operations-web/
+/operations-safety/
+/operations-contracts/
+/archives/
+/.codex-tmp/
+
+# Local development/preproduction state may contain originals and secrets.
+/.runtime-preprod/

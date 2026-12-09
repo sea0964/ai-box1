@@ -1,0 +1,44 @@
+name: aibox-line-public
+
+services:
+  line-public-web:
+    build:
+      context: ../../web
+      dockerfile: Dockerfile
+      args:
+        AI_BOX_SOURCE_COMMIT_SHA: ${AI_BOX_SOURCE_COMMIT_SHA:?AI_BOX_SOURCE_COMMIT_SHA is required}
+        VITE_AI_BOX_PUBLIC_ORIGIN: https://aibox.example.com
+        VITE_OIDC_AUTHORITY: https://aibox.example.com/realms/aibox
+        VITE_OIDC_CLIENT_ID: ai-box-web
+        VITE_PUBLIC_DEMO_MODE: "true"
+    restart: unless-stopped
+    networks:
+      - product_frontend
+
+  line-public:
+    image: ${CADDY_IMAGE}
+    restart: unless-stopped
+    ports:
+      - "443:443"
+    volumes:
+      - ./Caddyfile.line-public:/etc/caddy/Caddyfile:ro
+      - line_public_caddy_data:/data
+      - line_public_caddy_config:/config
+    networks:
+      - product_frontend
+      - identity
+    depends_on:
+      line-public-web:
+        condition: service_started
+
+networks:
+  product_frontend:
+    external: true
+    name: aibox-customer-preprod_frontend
+  identity:
+    external: true
+    name: aibox-customer-preprod_identity
+
+volumes:
+  line_public_caddy_data:
+  line_public_caddy_config:

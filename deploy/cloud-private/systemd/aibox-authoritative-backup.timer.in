@@ -1,0 +1,11 @@
+[Unit]
+Description=AI Box adjustable automatic backup interval
+
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=@INTERVAL_SECONDS@s
+Persistent=false
+Unit=aibox-authoritative-backup.service
+
+[Install]
+WantedBy=timers.target

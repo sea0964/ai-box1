@@ -1,0 +1,13 @@
+[Unit]
+Description=Poll AI Box explicit NAS / SMB sync requests
+
+[Timer]
+OnBootSec=45s
+OnUnitActiveSec=60s
+AccuracySec=5s
+RandomizedDelaySec=0
+Persistent=false
+Unit=aibox-nas-smb-sync-drain.service
+
+[Install]
+WantedBy=timers.target

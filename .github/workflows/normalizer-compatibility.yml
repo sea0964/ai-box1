@@ -1,0 +1,108 @@
+name: normalizer-compatibility
+
+on:
+  workflow_call:
+    inputs:
+      candidate_sha:
+        description: Exact caller candidate commit to validate
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: normalizer-compatibility-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fixed-version-formats:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.candidate_sha }}
+          persist-credentials: false
+      - name: Verify exact candidate checkout
+        env:
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+        run: test "$(git rev-parse HEAD)" = "${CANDIDATE_SHA}"
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: gateway/constraints-normalizer.txt
+      - name: Configure isolated artifact paths
+        run: |
+          printf '%s\n' "AIBOX_NORMALIZER_TOKENIZER_ROOT=${RUNNER_TEMP}/aibox-tokenizer" >> "${GITHUB_ENV}"
+          printf '%s\n' "AIBOX_DOCLING_ARTIFACTS_ROOT=${RUNNER_TEMP}/aibox-docling-artifacts" >> "${GITHUB_ENV}"
+      - name: Install isolated normalizer profile
+        run: |
+          python -m pip install uv==0.11.7
+          uv pip install \
+            --system \
+            --constraint gateway/constraints-normalizer.txt \
+            --torch-backend cpu \
+            -e './gateway[dev,normalizer]'
+      - name: Prepare and verify immutable model artifacts
+        run: |
+          python - <<'PY'
+          import importlib.util
+          import json
+          import os
+          import shutil
+          from pathlib import Path
+
+          from huggingface_hub import snapshot_download
+
+          from app.docling_evidence_normalizer import LocalArtifactPreflight
+
+          manifest_path = Path("gateway/normalizer-artifacts.json")
+          manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+          tokenizer_root = Path(os.environ["AIBOX_NORMALIZER_TOKENIZER_ROOT"])
+          artifacts_root = Path(os.environ["AIBOX_DOCLING_ARTIFACTS_ROOT"])
+          tokenizer_root.mkdir(parents=True, exist_ok=False)
+          artifacts_root.mkdir(parents=True, exist_ok=False)
+
+          for name, destination_root in (
+              ("tokenizer", tokenizer_root),
+              ("layout", artifacts_root),
+              ("tableformer", artifacts_root),
+          ):
+              artifact = manifest[name]
+              destination = (
+                  destination_root
+                  if artifact["directory"] == "."
+                  else destination_root / artifact["directory"]
+              )
+              snapshot_download(
+                  repo_id=artifact["source"],
+                  revision=artifact["revision"],
+                  local_dir=destination,
+                  allow_patterns=sorted(artifact["files"]),
+                  max_workers=4,
+              )
+
+          rapidocr_spec = importlib.util.find_spec("rapidocr")
+          if rapidocr_spec is None or not rapidocr_spec.submodule_search_locations:
+              raise RuntimeError("RapidOCR package is unavailable")
+          rapidocr_models = Path(next(iter(rapidocr_spec.submodule_search_locations))) / "models"
+          shutil.copytree(
+              rapidocr_models,
+              artifacts_root / manifest["rapidocr"]["directory"],
+          )
+
+          preflight = LocalArtifactPreflight(
+              manifest_path=manifest_path,
+              tokenizer_root=tokenizer_root,
+              docling_artifacts_root=artifacts_root,
+          )
+          preflight.verify("application/pdf", ocr_enabled=True)
+          PY
+      - name: Run fixed-version compatibility suite without network fallback
+        env:
+          RUN_DOCLING_COMPATIBILITY: "1"
+          HF_HUB_OFFLINE: "1"
+          TRANSFORMERS_OFFLINE: "1"
+        run: pytest -q tests/test_docling_compatibility.py

@@ -1,0 +1,369 @@
+name: validation
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  normalizer-compatibility:
+    uses: ./.github/workflows/normalizer-compatibility.yml
+    with:
+      candidate_sha: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  backend-and-database:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16.10-bookworm@sha256:38471f330eb885e04de130b768d6db4e10469e2311879c7e5c699f6d2d8a1c74
+        env:
+          POSTGRES_DB: aibox
+          POSTGRES_USER: aibox
+          POSTGRES_PASSWORD: test-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U aibox -d aibox"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      POSTGRES_DB: aibox
+      POSTGRES_USER: aibox
+      POSTGRES_PASSWORD: test-only
+      POSTGRES_HOST: localhost
+      POSTGRES_PORT: 5432
+      BOOTSTRAP_TOKEN: test-only
+      DEPLOYMENT_MODE: CUSTOMER_OWNED_CLOUD_PRIVATE
+      DEPLOYMENT_ENVIRONMENT: TEST
+      AI_BOX_PUBLIC_ORIGIN: http://localhost:8080
+      AI_BOX_KEYCLOAK_PUBLIC_ORIGIN: http://localhost:8081
+      AI_BOX_LINE_HANDOFF_ENABLED: "false"
+      AI_BOX_LINE_HANDOFF_KEY_POLICY_JSON: '{"v1":null}'
+      AI_BOX_LINE_HANDOFF_RECOVERY_NOT_BEFORE: "0"
+      AI_BOX_LINE_HANDOFF_CONFIG_GENERATION: "1"
+      RUN_DATABASE_INTEGRATION: "1"
+      RUN_CADDY_INTEGRATION: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact candidate checkout
+        env:
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "${CANDIDATE_SHA}"
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install backend
+        run: python -m pip install --constraint gateway/constraints.txt -e './gateway[dev]'
+      - name: Apply all Alembic migrations
+        working-directory: gateway
+        run: alembic upgrade head
+      - name: Verify ORM and Alembic schema are in sync
+        working-directory: gateway
+        run: alembic check
+      - name: Round-trip latest Alembic migration
+        working-directory: gateway
+        run: |
+          alembic downgrade 0007_saas_deployment_mode
+          alembic upgrade head
+      - name: Exercise full empty-database migration round-trip
+        working-directory: gateway
+        run: |
+          alembic downgrade base
+          alembic upgrade head
+      - name: Verify schema remains in sync after full round-trip
+        working-directory: gateway
+        run: alembic check
+      - name: Install and verify durable background queue schema
+        env:
+          PGQUEUER_DSN: postgresql://aibox:test-only@localhost:5432/aibox
+        run: |
+          bash scripts/pgqueuer-schema.sh install
+          bash scripts/pgqueuer-schema.sh verify
+      - name: Run backend and PostgreSQL invariant tests
+        working-directory: gateway
+        run: pytest -q ../tests
+      - name: Smoke final gateway container as non-root
+        run: |
+          docker build -t aibox-gateway:test gateway
+          container_id="$(docker run -d \
+            -p 127.0.0.1:8000:8000 \
+            -e POSTGRES_PASSWORD=test-only \
+            -e BOOTSTRAP_TOKEN=test-only \
+            -e DEPLOYMENT_MODE=CUSTOMER_OWNED_CLOUD_PRIVATE \
+            -e DEPLOYMENT_ENVIRONMENT=TEST \
+            -e AI_BOX_PUBLIC_ORIGIN=http://localhost:8080 \
+            -e AI_BOX_KEYCLOAK_PUBLIC_ORIGIN=http://localhost:8081 \
+            -e AI_BOX_LINE_HANDOFF_ENABLED=false \
+            -e 'AI_BOX_LINE_HANDOFF_KEY_POLICY_JSON={"v1":null}' \
+            -e AI_BOX_LINE_HANDOFF_RECOVERY_NOT_BEFORE=0 \
+            -e AI_BOX_LINE_HANDOFF_CONFIG_GENERATION=1 \
+            aibox-gateway:test)"
+          trap 'docker rm -f "${container_id}" >/dev/null 2>&1 || true' EXIT
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent --show-error http://127.0.0.1:8000/api/v1/version >/dev/null; then
+              break
+            fi
+            if [ "${attempt}" -eq 30 ]; then
+              docker logs "${container_id}"
+              exit 1
+            fi
+            sleep 1
+          done
+          test "$(docker inspect -f '{{.Config.User}}' "${container_id}")" = "aibox"
+
+  web-build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact candidate checkout
+        env:
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "${CANDIDATE_SHA}"
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: "22"
+      - name: Install web dependencies
+        working-directory: web
+        run: npm ci --no-audit --no-fund
+      - name: Run Web unit contracts
+        working-directory: web
+        run: npm run test:unit
+      - name: Build web
+        working-directory: web
+        run: npm run build
+      - name: Install Chromium for Playwright
+        working-directory: web
+        run: npx playwright install --with-deps chromium
+      - name: Run web app shell smoke
+        working-directory: web
+        run: npm run test:e2e
+      - name: Smoke development web container as non-root
+        working-directory: web
+        run: |
+          docker build -f Dockerfile.dev -t aibox-web-dev:test .
+          container_id="$(docker run -d -p 127.0.0.1:5173:5173 aibox-web-dev:test)"
+          trap 'docker rm -f "${container_id}" >/dev/null 2>&1 || true' EXIT
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent --show-error http://127.0.0.1:5173/ >/dev/null; then
+              break
+            fi
+            if [ "${attempt}" -eq 30 ]; then
+              docker logs "${container_id}"
+              exit 1
+            fi
+            sleep 1
+          done
+          curl --fail --silent --show-error http://127.0.0.1:5173/auth/callback >/dev/null
+          test "$(docker inspect -f '{{.Config.User}}' "${container_id}")" = "node"
+
+  deployment-static-validation:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact candidate checkout
+        env:
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "${CANDIDATE_SHA}"
+      - name: Shell syntax
+        run: bash -n scripts/*.sh
+      - name: ShellCheck
+        run: shellcheck scripts/*.sh
+      - name: Validate worker image definition
+        run: docker buildx build --check -f gateway/Dockerfile.worker gateway
+      - name: Render development compose
+        run: |
+          cp .env.example .env
+          docker compose \
+            --env-file .env \
+            --env-file deploy/runtime.env \
+            -f deploy/cloud-private/compose.dev.yaml \
+            config > /tmp/aibox-compose.yaml
+          docker compose \
+            --env-file .env \
+            --env-file deploy/runtime.env \
+            -f deploy/cloud-private/compose.dev.yaml \
+            config --services > /tmp/aibox-services.txt
+      - name: Verify local development exposure boundary
+        run: |
+          test "$(grep -c 'host_ip: 127.0.0.1' /tmp/aibox-compose.yaml)" -eq 2
+          grep -Fq 'name: aibox-dify_default' /tmp/aibox-compose.yaml
+          grep -Fq 'DIFY_INTERNAL_URL=http://api:5001' .env.example
+          grep -Fqx 'aibox-api' /tmp/aibox-services.txt
+          grep -Fqx 'queue-init' /tmp/aibox-services.txt
+          grep -Fqx 'worker' /tmp/aibox-services.txt
+          ! grep -Fqx 'valkey' /tmp/aibox-services.txt
+          ! grep -Fqx 'api' /tmp/aibox-services.txt
+          ! grep -Fq 'CACHE_BROKER_URL=' .env.example
+          ! grep -Fq 'VALKEY_IMAGE=' deploy/runtime.env
+          ! grep -Fq 'PGVECTOR_IMAGE=' deploy/runtime.env
+          grep -Fq 'reverse_proxy aibox-api:8000' deploy/cloud-private/Caddyfile.dev
+          grep -Fq 'source: keycloak_data_v3' /tmp/aibox-compose.yaml
+          grep -Fq 'target: /opt/keycloak/data' /tmp/aibox-compose.yaml
+          test -f web/package-lock.json
+          test -s gateway/constraints.txt
+          test -f web/.dockerignore
+          test -f gateway/.dockerignore
+          grep -Fq 'RUN npm ci --no-audit --no-fund' web/Dockerfile.dev
+          grep -Fq 'ARG AI_BOX_GATEWAY_INSTALL_TARGET=.' gateway/Dockerfile
+          grep -Fq 'pip install --no-cache-dir --constraint constraints.txt "${AI_BOX_GATEWAY_INSTALL_TARGET}"' gateway/Dockerfile
+          grep -Fq 'DIFY_COMPOSE_PROJECT_NAME="${AI_BOX_DIFY_COMPOSE_PROJECT_NAME:-aibox-dify}"' scripts/dify-dev.sh
+          grep -Fq 'reject_legacy_project_state' scripts/dify-dev.sh
+          ! grep -Fq 'stop_legacy_project_if_running' scripts/dify-dev.sh
+          grep -Fq 'set_env_value "${DIFY_ENV_FILE}" EXPOSE_NGINX_PORT "127.0.0.1:${DIFY_HTTP_PORT}"' scripts/dify-dev.sh
+          grep -Fq 'set_env_value "${DIFY_ENV_FILE}" EXPOSE_NGINX_SSL_PORT "127.0.0.1:${DIFY_HTTPS_PORT}"' scripts/dify-dev.sh
+          grep -Fq 'set_env_value "${DIFY_ENV_FILE}" EXPOSE_PLUGIN_DEBUGGING_PORT "5003"' scripts/dify-dev.sh
+          ! grep -Fq 'EXPOSE_PLUGIN_DEBUGGING_PORT "127.0.0.1:' scripts/dify-dev.sh
+          grep -Fq 'deploy/cloud-private/dify.compose.override.yaml' scripts/dify-dev.sh
+          grep -Fq 'ports: !override' deploy/cloud-private/dify.compose.override.yaml
+          grep -Fq 'target: 5003' deploy/cloud-private/dify.compose.override.yaml
+          grep -Fq 'published: "${DIFY_PLUGIN_DEBUGGING_PORT:-5003}"' deploy/cloud-private/dify.compose.override.yaml
+          grep -Fq 'host_ip: 127.0.0.1' deploy/cloud-private/dify.compose.override.yaml
+      - name: Verify Keycloak browser client security
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          realm = json.loads(Path("deploy/cloud-private/keycloak/aibox-realm.json").read_text())
+          clients = {client["clientId"]: client for client in realm["clients"]}
+          web = clients["ai-box-web"]
+          assert web["publicClient"] is True
+          assert web["standardFlowEnabled"] is True
+          assert web["implicitFlowEnabled"] is False
+          assert web["directAccessGrantsEnabled"] is False
+          assert web["serviceAccountsEnabled"] is False
+          assert web["attributes"]["pkce.code.challenge.method"] == "S256"
+          expected_redirects = {
+              "http://localhost:5173/auth/callback",
+              "http://127.0.0.1:5173/auth/callback",
+              "http://localhost:8080/auth/callback",
+              "http://127.0.0.1:8080/auth/callback",
+              "https://aibox.example.com/auth/callback",
+          }
+          expected_web_origins = {
+              "http://localhost:5173",
+              "http://127.0.0.1:5173",
+              "http://localhost:8080",
+              "http://127.0.0.1:8080",
+              "https://aibox.example.com",
+          }
+          assert set(web["redirectUris"]) == expected_redirects
+          assert set(web["webOrigins"]) == expected_web_origins
+          assert all(
+              "*" not in value
+              for value in [*web["redirectUris"], *web["webOrigins"]]
+          )
+
+          audience_mappers = [
+              mapper for mapper in web.get("protocolMappers", [])
+              if mapper.get("protocolMapper") == "oidc-audience-mapper"
+          ]
+          assert len(audience_mappers) == 1
+          audience = audience_mappers[0]["config"]
+          assert audience["included.client.audience"] == "ai-box-web"
+          assert audience["access.token.claim"] == "true"
+          assert audience["id.token.claim"] == "false"
+          assert audience["introspection.token.claim"] == "true"
+
+          env = {}
+          for line in Path(".env.example").read_text().splitlines():
+              if "=" in line and not line.lstrip().startswith("#"):
+                  key, value = line.split("=", 1)
+                  env[key] = value
+          assert env["KEYCLOAK_AUDIENCE"] == "ai-box-web"
+          PY
+      - name: Reject unchanged placeholder secrets
+        run: |
+          set +e
+          output="$(bash scripts/dev-stack.sh config 2>&1)"
+          status=$?
+          set -e
+          test "${status}" -ne 0
+          printf '%s\n' "${output}" | grep -Fq 'Unsafe or missing development secret: POSTGRES_PASSWORD'
+      - name: Exercise development secret preflight
+        run: |
+          python - <<'PY'
+          import base64
+          from pathlib import Path
+
+          path = Path('.env')
+          values = {
+              'POSTGRES_PASSWORD': 'test-postgres-password',
+              'BOOTSTRAP_TOKEN': 'short-token',
+              'SECRETSTORE_MASTER_KEY': base64.urlsafe_b64encode(bytes(range(32))).decode().rstrip('='),
+              'KC_BOOTSTRAP_ADMIN_PASSWORD': 'test-keycloak-admin-password',
+              'DIFY_SMOKE_ADMIN_PASSWORD': 'test-dify-admin-password',
+          }
+          lines = path.read_text().splitlines()
+          output = []
+          for line in lines:
+              key = line.split('=', 1)[0] if '=' in line else None
+              output.append(f'{key}={values[key]}' if key in values else line)
+          path.write_text('\n'.join(output) + '\n')
+          PY
+
+          set +e
+          output="$(bash scripts/dev-stack.sh config 2>&1)"
+          status=$?
+          set -e
+          test "${status}" -ne 0
+          printf '%s\n' "${output}" | grep -Fq 'BOOTSTRAP_TOKEN must be at least 32 characters'
+
+          python - <<'PY'
+          from pathlib import Path
+          path = Path('.env')
+          text = path.read_text()
+          text = text.replace('BOOTSTRAP_TOKEN=short-token', 'BOOTSTRAP_TOKEN=' + 'b' * 32)
+          for line in text.splitlines():
+              if line.startswith('SECRETSTORE_MASTER_KEY='):
+                  text = text.replace(line, 'SECRETSTORE_MASTER_KEY=not-base64!')
+                  break
+          path.write_text(text)
+          PY
+
+          set +e
+          output="$(bash scripts/dev-stack.sh config 2>&1)"
+          status=$?
+          set -e
+          test "${status}" -ne 0
+          printf '%s\n' "${output}" | grep -Fq 'SECRETSTORE_MASTER_KEY must be base64url encoded'
+
+          python - <<'PY'
+          import base64
+          from pathlib import Path
+          path = Path('.env')
+          text = path.read_text()
+          valid_key = base64.urlsafe_b64encode(bytes(range(32))).decode().rstrip('=')
+          text = text.replace('SECRETSTORE_MASTER_KEY=not-base64!', f'SECRETSTORE_MASTER_KEY={valid_key}')
+          path.write_text(text)
+          PY
+
+          bash scripts/dev-stack.sh config > /tmp/aibox-preflight-compose.yaml
+          grep -Fq 'name: aibox-sprint0' /tmp/aibox-preflight-compose.yaml
+      - name: Exercise Dify managed reset cleanup
+        run: |
+          docker network create \
+            --label com.docker.compose.project=aibox-dify \
+            aibox-reset-test-network >/dev/null
+          docker volume create \
+            --label com.docker.compose.project=aibox-dify \
+            aibox-reset-test-volume >/dev/null
+
+          bash scripts/dify-dev.sh reset
+
+          ! docker network inspect aibox-reset-test-network >/dev/null 2>&1
+          ! docker volume inspect aibox-reset-test-volume >/dev/null 2>&1

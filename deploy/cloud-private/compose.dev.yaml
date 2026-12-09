@@ -1,0 +1,338 @@
+name: aibox-sprint0
+
+services:
+  postgres:
+    image: ${POSTGRES_IMAGE}
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-aibox}
+      POSTGRES_USER: ${POSTGRES_USER:-aibox}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  keycloak:
+    image: ${KEYCLOAK_IMAGE}
+    restart: unless-stopped
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KC_BOOTSTRAP_ADMIN_USERNAME:-aibox-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_BOOTSTRAP_ADMIN_PASSWORD:?KC_BOOTSTRAP_ADMIN_PASSWORD is required}
+    command: ["start-dev", "--import-realm"]
+    ports:
+      - "127.0.0.1:${KEYCLOAK_HTTP_PORT:-8081}:8080"
+    volumes:
+      # Realm imports are skipped when a realm already exists. Bump this volume
+      # generation whenever a security-sensitive development realm baseline must
+      # be re-imported instead of inheriting stale Keycloak state.
+      - keycloak_data_v3:/opt/keycloak/data
+      - ./keycloak/aibox-realm.json:/opt/keycloak/data/import/aibox-realm.json:ro
+    networks:
+      - identity
+
+  queue-init:
+    build:
+      context: ../../gateway
+    restart: "no"
+    environment:
+      PGDATABASE: ${POSTGRES_DB:-aibox}
+      PGUSER: ${POSTGRES_USER:-aibox}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      PGHOST: ${POSTGRES_HOST:-postgres}
+      PGPORT: ${POSTGRES_PORT:-5432}
+    networks:
+      - data
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command:
+      - /bin/sh
+      - -c
+      - >-
+        if pgq --schema aibox_queue verify --expect present >/dev/null 2>&1; then
+          pgq --schema aibox_queue upgrade --durability durable;
+        else
+          pgq --schema aibox_queue install --durability durable;
+        fi && pgq --schema aibox_queue verify --expect present
+
+  aibox-api:
+    build:
+      context: ../../gateway
+    restart: unless-stopped
+    environment:
+      APP_VERSION: ${APP_VERSION:-0.1.0}
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      DEPLOYMENT_MODE: ${DEPLOYMENT_MODE:-CUSTOMER_OWNED_CLOUD_PRIVATE}
+      DEPLOYMENT_ENVIRONMENT: ${DEPLOYMENT_ENVIRONMENT:-TEST}
+      POSTGRES_DB: ${POSTGRES_DB:-aibox}
+      POSTGRES_USER: ${POSTGRES_USER:-aibox}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
+      POSTGRES_PORT: ${POSTGRES_PORT:-5432}
+      BOOTSTRAP_TOKEN: ${BOOTSTRAP_TOKEN:?BOOTSTRAP_TOKEN is required}
+      SECRETSTORE_MASTER_KEY: ${SECRETSTORE_MASTER_KEY:?SECRETSTORE_MASTER_KEY is required}
+      SECRETSTORE_KEY_VERSION: ${SECRETSTORE_KEY_VERSION:-v1}
+      SECRETSTORE_PREVIOUS_KEYS_JSON: ${SECRETSTORE_PREVIOUS_KEYS_JSON:-{}}
+      KEYCLOAK_ISSUER: ${KEYCLOAK_ISSUER:-http://localhost:8081/realms/aibox}
+      KEYCLOAK_JWKS_URL: ${KEYCLOAK_JWKS_URL:-http://keycloak:8080/realms/aibox/protocol/openid-connect/certs}
+      KEYCLOAK_AUDIENCE: ${KEYCLOAK_AUDIENCE:-ai-box-web}
+      AI_BOX_PUBLIC_ORIGIN: ${AI_BOX_PUBLIC_ORIGIN:?AI_BOX_PUBLIC_ORIGIN is required}
+      AI_BOX_KEYCLOAK_PUBLIC_ORIGIN: ${AI_BOX_KEYCLOAK_PUBLIC_ORIGIN:?AI_BOX_KEYCLOAK_PUBLIC_ORIGIN is required}
+      AI_BOX_LINE_HANDOFF_ENABLED: ${AI_BOX_LINE_HANDOFF_ENABLED:?AI_BOX_LINE_HANDOFF_ENABLED is required}
+      AI_BOX_LINE_ACCOUNT_LINK_ISSUER_MODE: ${AI_BOX_LINE_ACCOUNT_LINK_ISSUER_MODE:-V1}
+      AI_BOX_LINE_HANDOFF_V2_KEY_VERSION: ${AI_BOX_LINE_HANDOFF_V2_KEY_VERSION:-}
+      AI_BOX_LINE_HANDOFF_V2_RECOVERY_GENERATION: ${AI_BOX_LINE_HANDOFF_V2_RECOVERY_GENERATION:-}
+      AI_BOX_LINE_HANDOFF_KEY_POLICY_JSON: ${AI_BOX_LINE_HANDOFF_KEY_POLICY_JSON:?AI_BOX_LINE_HANDOFF_KEY_POLICY_JSON is required}
+      AI_BOX_LINE_HANDOFF_RECOVERY_NOT_BEFORE: ${AI_BOX_LINE_HANDOFF_RECOVERY_NOT_BEFORE:?AI_BOX_LINE_HANDOFF_RECOVERY_NOT_BEFORE is required}
+      AI_BOX_LINE_HANDOFF_CONFIG_GENERATION: ${AI_BOX_LINE_HANDOFF_CONFIG_GENERATION:?AI_BOX_LINE_HANDOFF_CONFIG_GENERATION is required}
+      AI_BOX_TEST_EDGE_BODY_PROBE: ${AI_BOX_TEST_EDGE_BODY_PROBE:-false}
+      DIFY_INTERNAL_URL: ${DIFY_INTERNAL_URL:-http://api:5001}
+      ORIGINAL_FILESTORE_ROOT: ${ORIGINAL_FILESTORE_ROOT:-/var/lib/aibox/originals}
+      MANUAL_UPLOAD_MAX_BYTES: ${MANUAL_UPLOAD_MAX_BYTES:-52428800}
+    volumes:
+      - original_files:/var/lib/aibox/originals
+    networks:
+      - frontend
+      - data
+      - identity
+      - dify
+    depends_on:
+      postgres:
+        condition: service_healthy
+      keycloak:
+        condition: service_started
+      queue-init:
+        condition: service_completed_successfully
+    command:
+      - /bin/sh
+      - -ec
+      - >-
+        if [ "$$AI_BOX_TEST_EDGE_BODY_PROBE" = "true" ]; then
+          if [ "$$DEPLOYMENT_ENVIRONMENT" = "TEST" ]; then
+            :;
+          else
+            echo "AI_BOX_TEST_EDGE_BODY_PROBE is restricted to TEST" >&2;
+            exit 64;
+          fi;
+        fi;
+        alembic upgrade head;
+        if [ "$$AI_BOX_TEST_EDGE_BODY_PROBE" = "true" ]; then
+          exec uvicorn app.test_edge_body_probe:create_app --factory --host 0.0.0.0 --port 8000;
+        fi;
+        exec uvicorn app.main:app --host 0.0.0.0 --port 8000
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=4).read()"
+      interval: 10s
+      timeout: 6s
+      retries: 18
+
+  normalizer-artifacts-init:
+    build:
+      context: ../../gateway
+      dockerfile: Dockerfile.worker
+    restart: "no"
+    user: "0:0"
+    environment:
+      HF_HUB_OFFLINE: "0"
+      TRANSFORMERS_OFFLINE: "1"
+      NORMALIZER_ARTIFACT_MANIFEST: /opt/aibox-normalizer/normalizer-artifacts.json
+      NORMALIZER_TOKENIZER_ROOT: /opt/aibox-normalizer/tokenizer
+      DOCLING_ARTIFACTS_ROOT: /opt/aibox-normalizer/docling
+    volumes:
+      - normalizer_tokenizer:/opt/aibox-normalizer/tokenizer
+      - docling_artifacts:/opt/aibox-normalizer/docling
+    networks:
+      - artifact-egress
+    command:
+      - python
+      - -m
+      - app.normalizer_artifact_provisioner
+
+  worker:
+    build:
+      context: ../../gateway
+      dockerfile: Dockerfile.worker
+    restart: unless-stopped
+    environment:
+      APP_VERSION: ${APP_VERSION:-0.1.0}
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      DEPLOYMENT_MODE: ${DEPLOYMENT_MODE:-CUSTOMER_OWNED_CLOUD_PRIVATE}
+      AI_BOX_SOURCE_COMMIT_SHA:
+      DEPLOYMENT_ENVIRONMENT: ${DEPLOYMENT_ENVIRONMENT:-TEST}
+      POSTGRES_DB: ${POSTGRES_DB:-aibox}
+      POSTGRES_USER: ${POSTGRES_USER:-aibox}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
+      POSTGRES_PORT: ${POSTGRES_PORT:-5432}
+      SECRETSTORE_MASTER_KEY: ${SECRETSTORE_MASTER_KEY:?SECRETSTORE_MASTER_KEY is required}
+      SECRETSTORE_KEY_VERSION: ${SECRETSTORE_KEY_VERSION:-v1}
+      SECRETSTORE_PREVIOUS_KEYS_JSON: ${SECRETSTORE_PREVIOUS_KEYS_JSON:-{}}
+      DIFY_INTERNAL_URL: ${DIFY_INTERNAL_URL:-http://api:5001}
+      ORIGINAL_FILESTORE_ROOT: ${ORIGINAL_FILESTORE_ROOT:-/var/lib/aibox/originals}
+      RUNTIME_INGESTION_SCRATCH_ROOT: ${RUNTIME_INGESTION_SCRATCH_ROOT:-/var/lib/aibox/scratch}
+      NORMALIZER_ARTIFACT_MANIFEST: ${NORMALIZER_ARTIFACT_MANIFEST:-/opt/aibox-normalizer/normalizer-artifacts.json}
+      NORMALIZER_TOKENIZER_ROOT: ${NORMALIZER_TOKENIZER_ROOT:-/opt/aibox-normalizer/tokenizer}
+      DOCLING_ARTIFACTS_ROOT: ${DOCLING_ARTIFACTS_ROOT:-/opt/aibox-normalizer/docling}
+      NORMALIZER_OCR_ENABLED: ${NORMALIZER_OCR_ENABLED:-false}
+      NORMALIZER_MAX_TOKENS: ${NORMALIZER_MAX_TOKENS:-512}
+      NORMALIZER_NUM_THREADS: ${NORMALIZER_NUM_THREADS:-2}
+    volumes:
+      - original_files:/var/lib/aibox/originals:ro
+      - normalizer_scratch:/var/lib/aibox/scratch
+      - normalizer_tokenizer:/opt/aibox-normalizer/tokenizer:ro
+      - docling_artifacts:/opt/aibox-normalizer/docling:ro
+    networks:
+      - data
+      - dify
+    depends_on:
+      postgres:
+        condition: service_healthy
+      queue-init:
+        condition: service_completed_successfully
+      normalizer-artifacts-init:
+        condition: service_completed_successfully
+
+  cleanup-worker:
+    build:
+      context: ../../gateway
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-aibox}
+      POSTGRES_USER: ${POSTGRES_USER:-aibox}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
+      POSTGRES_PORT: ${POSTGRES_PORT:-5432}
+      SECRETSTORE_MASTER_KEY: ${SECRETSTORE_MASTER_KEY:?SECRETSTORE_MASTER_KEY is required}
+      SECRETSTORE_KEY_VERSION: ${SECRETSTORE_KEY_VERSION:-v1}
+      SECRETSTORE_PREVIOUS_KEYS_JSON: ${SECRETSTORE_PREVIOUS_KEYS_JSON:-{}}
+      DIFY_INTERNAL_URL: ${DIFY_INTERNAL_URL:-http://api:5001}
+      ORIGINAL_FILESTORE_ROOT: ${ORIGINAL_FILESTORE_ROOT:-/var/lib/aibox/originals}
+    volumes:
+      - original_files:/var/lib/aibox/originals
+    networks:
+      - data
+      - dify
+    depends_on:
+      postgres:
+        condition: service_healthy
+      queue-init:
+        condition: service_completed_successfully
+    command:
+      - pgq
+      - run
+      - app.document_cleanup_worker:worker_factory
+      - --batch-size
+      - "1"
+      - --max-concurrent-tasks
+      - "2"
+      - --heartbeat-timeout
+      - "30"
+      - --restart-on-failure
+      - --restart-delay
+      - "5"
+
+  model-provider-admin-worker:
+    build:
+      context: ../../gateway
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-aibox}
+      POSTGRES_USER: ${POSTGRES_USER:-aibox}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
+      POSTGRES_PORT: ${POSTGRES_PORT:-5432}
+      SECRETSTORE_MASTER_KEY: ${SECRETSTORE_MASTER_KEY:?SECRETSTORE_MASTER_KEY is required}
+      SECRETSTORE_KEY_VERSION: ${SECRETSTORE_KEY_VERSION:-v1}
+      SECRETSTORE_PREVIOUS_KEYS_JSON: ${SECRETSTORE_PREVIOUS_KEYS_JSON:-{}}
+      DIFY_INTERNAL_URL: ${DIFY_INTERNAL_URL:-http://api:5001}
+      DIFY_RUNTIME_ADMIN_PASSWORD: ${DIFY_SMOKE_ADMIN_PASSWORD:?DIFY_SMOKE_ADMIN_PASSWORD is required}
+    networks:
+      - data
+      - dify
+    depends_on:
+      postgres:
+        condition: service_healthy
+      queue-init:
+        condition: service_completed_successfully
+    command:
+      - pgq
+      - run
+      - app.model_provider_admin_worker:worker_factory
+      - --batch-size
+      - "1"
+      - --max-concurrent-tasks
+      - "2"
+      - --heartbeat-timeout
+      - "30"
+      - --restart-on-failure
+      - --restart-delay
+      - "5"
+
+  web:
+    build:
+      context: ../../web
+      dockerfile: Dockerfile.dev
+    restart: unless-stopped
+    environment:
+      VITE_AI_BOX_PUBLIC_ORIGIN: ${AI_BOX_PUBLIC_ORIGIN:?AI_BOX_PUBLIC_ORIGIN is required}
+      # The browser and Gateway consume one canonical issuer input. A second
+      # independently overridable Web authority would split OIDC trust.
+      VITE_OIDC_AUTHORITY: ${KEYCLOAK_ISSUER:-http://localhost:8081/realms/aibox}
+      VITE_OIDC_CLIENT_ID: ${VITE_OIDC_CLIENT_ID:-ai-box-web}
+      AI_BOX_DEPLOYMENT_ENVIRONMENT: ${DEPLOYMENT_ENVIRONMENT:?DEPLOYMENT_ENVIRONMENT is required}
+      AI_BOX_TEST_WEB_COOKIE_PROBE: ${AI_BOX_TEST_WEB_COOKIE_PROBE:-false}
+    networks:
+      - frontend
+    depends_on:
+      aibox-api:
+        condition: service_healthy
+
+  caddy:
+    image: ${CADDY_IMAGE}
+    restart: unless-stopped
+    environment:
+      AI_BOX_PUBLIC_ORIGIN: ${AI_BOX_PUBLIC_ORIGIN:?AI_BOX_PUBLIC_ORIGIN is required}
+      AI_BOX_KEYCLOAK_PUBLIC_ORIGIN: ${AI_BOX_KEYCLOAK_PUBLIC_ORIGIN:?AI_BOX_KEYCLOAK_PUBLIC_ORIGIN is required}
+    ports:
+      - "127.0.0.1:${CADDY_HTTP_PORT:-8080}:80"
+    volumes:
+      - ./Caddyfile.dev:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - frontend
+    depends_on:
+      aibox-api:
+        condition: service_healthy
+      web:
+        condition: service_started
+
+networks:
+  frontend:
+  data:
+    internal: true
+  identity:
+  artifact-egress:
+  dify:
+    external: true
+    name: ${AI_BOX_DIFY_COMPOSE_PROJECT_NAME:-aibox-dify}_default
+
+volumes:
+  postgres_data:
+  keycloak_data_v3:
+  caddy_data:
+  caddy_config:
+  original_files:
+  normalizer_scratch:
+  normalizer_tokenizer:
+  docling_artifacts:
