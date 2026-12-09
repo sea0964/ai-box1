@@ -28,7 +28,7 @@ CI 的主要入口為 [validation.yml](../.github/workflows/validation.yml)，�
 
 ## 專用補測的執行邊界
 
-[run-specialized-validation.py](../scripts/run-specialized-validation.py) 使用固定版本 PostgreSQL 16.10、獨立 role／database 與各組 child process 環境。涉及相同 Reminder fixture 的測試依序執行。NAS dump／restore 使用另一個本輪建立的臨時 PostgreSQL 容器；Docker logging 與 Restic 僅操作合成測試內容。
+[run-specialized-validation.py](../scripts/run-specialized-validation.py) 使用固定版本 PostgreSQL 16.10、獨立 role／database 與各組 child process 環境。涉及相同 Reminder fixture 的測試依序執行。NAS dump／restore 使用另一個本輪建立的臨時 PostgreSQL 容器；Docker logging 與 Restic 僅操作合成測試內容。Restic fixture 以建立這些檔案的使用者 UID/GID 執行，保留目錄 0700、憑證檔 0600、cap-drop ALL、唯讀 rootfs 與唯讀 reader mounts，不藉放寬權限取得存取。
 
 工具僅接受 `DEPLOYMENT_ENVIRONMENT=TEST`、明示 integration opt-in、沒有 `.env` 的 checkout，以及經核對的本機 Docker daemon。建表前核對容器完整 ID、映像、label、loopback 埠、cluster ID、實際 PostgreSQL data directory、canonical path 與 tmpfs；拒絕額外 volume、移動 PGDATA、既有測試 database／role 或資料。它不會刪除既有資料庫來使前置條件成立。安全可重現的設定與命令見 workflow 的 `specialized-backend` job；不要把它指向既有開發或正式資料庫。
 

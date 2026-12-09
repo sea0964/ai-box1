@@ -102,9 +102,9 @@ jobs:
           output = Path(os.environ['RUNNER_TEMP'])
           publish(output / 'backend.raw-junit', output / 'backend-junit.xml')
           PY
-      - name: Preserve backend test outcomes
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        name: Preserve backend test outcomes
         if: ${{ always() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: backend-test-outcomes-${{ github.run_attempt }}
           path: ${{ runner.temp }}/backend-junit.xml
@@ -191,9 +191,9 @@ jobs:
         run: |
           python scripts/run-specialized-validation.py --postgres-container "${POSTGRES_CONTAINER}" \
             "${RUNNER_TEMP}/specialized-backend"
-      - name: Preserve specialized test outcomes
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        name: Preserve specialized test outcomes
         if: ${{ always() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: specialized-test-outcomes-${{ github.run_attempt }}
           path: |

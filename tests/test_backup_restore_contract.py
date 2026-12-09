@@ -1346,6 +1346,8 @@ def test_restic_metadata_reader_local_container_policy_is_bounded_and_read_only(
     )
 
     assert "--network" in argv and argv[argv.index("--network") + 1] == "none"
+    assert argv.count("--user") == 1
+    assert argv[argv.index("--user") + 1] == f"{os.geteuid()}:{os.getegid()}"
     assert "--read-only" in argv
     assert argv.count("--tmpfs") == 1
     assert argv[argv.index("--tmpfs") + 1] == _LOCAL_RESTIC_TMPFS_SPEC
@@ -1421,7 +1423,7 @@ def test_restic_metadata_reader_local_rejects_truncated_output_and_unsafe_cleanu
     inspect = {
         "Id": "container-id-1",
         "Name": "/aibox-c2c-60m1-11111111-1111-4111-8111-111111111111-reader-1",
-        "Config": {"Image": RESTIC_IMAGE, "Labels": labels},
+        "Config": {"Image": RESTIC_IMAGE, "Labels": labels, "User": "1001:1001"},
         "HostConfig": {
             "ReadonlyRootfs": True,
             "Tmpfs": {"/tmp": "rw,noexec,nosuid,nodev"},
@@ -1439,6 +1441,7 @@ def test_restic_metadata_reader_local_rejects_truncated_output_and_unsafe_cleanu
         "run_id": "11111111-1111-4111-8111-111111111111",
         "name": "aibox-c2c-60m1-11111111-1111-4111-8111-111111111111-reader-1",
         "image": RESTIC_IMAGE,
+        "user": "1001:1001",
         "readonly_rootfs": True,
         "tmpfs": {"/tmp": "rw,noexec,nosuid,nodev"},
         "mounts": [
@@ -1451,6 +1454,11 @@ def test_restic_metadata_reader_local_rejects_truncated_output_and_unsafe_cleanu
     wrong_id = dict(inspect, Id="container-id-2")
     with pytest.raises(ValueError, match="ownership"):
         _validate_local_restic_cleanup_entry(wrong_id, ledger, "daemon-id-1")
+
+    for unexpected_user in ("", "65534:65534"):
+        wrong_user = dict(inspect, Config={**inspect["Config"], "User": unexpected_user})
+        with pytest.raises(ValueError, match="user mismatch"):
+            _validate_local_restic_cleanup_entry(wrong_user, ledger, "daemon-id-1")
 
     wrong_mount = dict(inspect, Mounts=[{"Source": "/other", "Destination": "/repository", "RW": False}])
     with pytest.raises(ValueError, match="mount"):
@@ -1727,6 +1735,7 @@ def test_restic_metadata_reader_local_fake_transport_executes_same_orchestration
     assert all("--no-lock" in command and "--no-cache" in command for command in restic_commands)
     create_argvs = [argv for argv in transport.calls if len(argv) > 3 and argv[3] == "create"]
     assert create_argvs
+    assert all(argv[argv.index("--user") + 1] == f"{os.geteuid()}:{os.getegid()}" for argv in create_argvs)
     assert all(
         argv.count("--tmpfs") == 1
         and argv[argv.index("--tmpfs") + 1] == _LOCAL_RESTIC_TMPFS_SPEC
@@ -2147,6 +2156,9 @@ def _local_restic_container_argv(
         "never",
         "--network",
         "none",
+        # The bind-mounted synthetic fixtures are owned by the invoking test process.
+        "--user",
+        f"{os.geteuid()}:{os.getegid()}",
         "--cap-drop",
         "ALL",
         "--security-opt",
@@ -2369,6 +2381,13 @@ def _validate_local_restic_cleanup_entry(
         raise ValueError("container ownership labels mismatch")
     if not isinstance(config, dict) or config.get("Image") != ledger.get("image"):
         raise ValueError("container image mismatch")
+    expected_user = ledger.get("user")
+    if (
+        not isinstance(expected_user, str)
+        or not re.fullmatch(r"[0-9]+:[0-9]+", expected_user)
+        or config.get("User") != expected_user
+    ):
+        raise ValueError("container user mismatch")
     if str(inspect.get("Name", "")).lstrip("/") != ledger.get("name"):
         raise ValueError("container name mismatch")
     host_config = inspect.get("HostConfig")
@@ -2870,7 +2889,7 @@ class _FakeResticTransport:
         self.resources[container_id] = {
             "Id": container_id,
             "Name": f"/{name}",
-            "Config": {"Image": RESTIC_IMAGE, "Labels": labels},
+            "Config": {"Image": RESTIC_IMAGE, "Labels": labels, "User": argv[argv.index("--user") + 1]},
             "HostConfig": {
                 "ReadonlyRootfs": "--read-only" in argv,
                 "Tmpfs": {
@@ -3082,6 +3101,7 @@ def _local_restic_metadata_reader_opt_in_body(
             backup_set=metadata.parent if backup else None,
         )
         expected_mounts = _local_restic_expected_mounts(argv)
+        expected_user = argv[argv.index("--user") + 1]
 
         def assert_daemon(stage: str) -> None:
             daemon_check = _transport_run(
@@ -3101,6 +3121,7 @@ def _local_restic_metadata_reader_opt_in_body(
             "run_id": run_id,
             "name": name,
             "image": RESTIC_IMAGE,
+            "user": expected_user,
             "readonly_rootfs": True,
             "tmpfs": dict(_LOCAL_RESTIC_TMPFS),
             "mounts": expected_mounts,
@@ -3124,6 +3145,7 @@ def _local_restic_metadata_reader_opt_in_body(
             "run_id": run_id,
             "name": name,
             "image": RESTIC_IMAGE,
+            "user": expected_user,
             "readonly_rootfs": True,
             "tmpfs": dict(_LOCAL_RESTIC_TMPFS),
             "mounts": expected_mounts,

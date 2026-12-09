@@ -20,7 +20,7 @@
       "executable": false
     },
     ".github/workflows/validation.yml": {
-      "sha256": "6f9af6f25ac65155eb47ebea6eb464e044057ef12812abfa66ed9e2af82d738f",
+      "sha256": "1935d99a90328c2f9b2058be550dfbbdbd5d367d3be4f54fafacbbf41675f61c",
       "bytes": 19466,
       "executable": false
     },
@@ -415,8 +415,8 @@
       "executable": false
     },
     "docs/VALIDATION.md": {
-      "sha256": "d40773c1df36177704a1649c2000d8c6ac5c7116ae2d051ff2a31704b8557c3a",
-      "bytes": 5053,
+      "sha256": "58dc55f05b278910c6f3763b98d531c2c6d97a42e11ef47ee1ede85b74800098",
+      "bytes": 5244,
       "executable": false
     },
     "docs/VPS_DEPLOYMENT_RUNBOOK.md": {
@@ -1350,8 +1350,8 @@
       "executable": false
     },
     "tests/test_backup_restore_contract.py": {
-      "sha256": "2275c6858deee4b0093566e5be320490c9f7b5b571dc059914f1f9bc5ea2b39d",
-      "bytes": 134101,
+      "sha256": "4f3f27fe05b58fe50f369d0a540af357e337ecff44c31aabdbf45f61901b0c12",
+      "bytes": 135229,
       "executable": false
     },
     "tests/test_backup_run_database.py": {
